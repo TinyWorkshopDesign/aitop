@@ -1,5 +1,6 @@
 use crate::logs::{Phase, Req};
 use crate::monitor::{EngineView, Kind, Level, Snapshot, duration, thousands};
+use crate::theme;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -9,27 +10,21 @@ use std::collections::VecDeque;
 
 const GIB: f64 = 1_073_741_824.0;
 const DIM: Color = Color::DarkGray;
-const OK: Color = Color::Green;
 const WARN: Color = Color::Yellow;
 const BAD: Color = Color::Red;
-const ACCENT: Color = Color::Cyan;
-/// A fixed shade: the terminal's own blue is often too dark to read on a dark background.
-const BLUE: Color = Color::Indexed(33);
-const ORANGE: Color = Color::Indexed(208);
-const MEM_COLORS: [Color; 5] = [Color::Magenta, BLUE, Color::Cyan, Color::LightMagenta, ORANGE];
 
 fn panel(title: &str) -> Block<'_> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(DIM))
-        .title(Span::styled(format!(" {title} "), Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)))
+        .title(Span::styled(format!(" {title} "), Style::new().add_modifier(Modifier::BOLD)))
 }
 
 fn heat(pct: f64) -> Color {
     match pct {
         p if p >= 90.0 => BAD,
         p if p >= 70.0 => WARN,
-        _ => OK,
+        _ => theme::current().tint,
     }
 }
 
@@ -91,7 +86,7 @@ pub fn draw(f: &mut Frame, s: &Snapshot, paused: bool) {
     .areas(f.area());
 
     let mut title = vec![
-        Span::styled(" aitop ", Style::new().fg(Color::Black).bg(ACCENT).bold()),
+        Span::styled(" aitop ", Style::new().fg(theme::current().tint).reversed().bold()),
         dim(format!("  {} · {}-core GPU · {}", s.chip, s.gpu_cores, clock(s.ts))),
     ];
     if paused {
@@ -112,12 +107,12 @@ pub fn draw(f: &mut Frame, s: &Snapshot, paused: bool) {
     draw_hardware(f, hw, s);
     draw_procs(f, procs, s);
     draw_requests(f, requests, s);
-    f.render_widget(Line::from(dim(" q quit   p pause")), foot);
+    f.render_widget(Line::from(dim(format!(" q quit   p pause   t theme: {}", theme::current().name))), foot);
 }
 
 fn draw_alerts(f: &mut Frame, area: Rect, s: &Snapshot) {
     let lines: Vec<Line> = if s.alerts.is_empty() {
-        vec![Line::from(Span::styled(" ✓ All good", Style::new().fg(OK)))]
+        vec![Line::from(dim(" ✓ All good"))]
     } else {
         let mut sorted: Vec<_> = s.alerts.iter().collect();
         sorted.sort_by_key(|a| a.level != Level::Bad);
@@ -172,7 +167,7 @@ fn draw_engine(f: &mut Frame, area: Rect, e: &EngineView, s: &Snapshot) {
 
         let hit = if r.prompt > 0 { r.cached as f64 / r.prompt as f64 } else { 0.0 };
         let mut l = vec![Span::raw("KV cache  ")];
-        l.extend(bar(20, &[(hit, OK)]));
+        l.extend(bar(20, &[(hit, theme::current().tint)]));
         l.push(Span::raw(format!(" {:>3.0}%  ", hit * 100.0)));
         l.push(dim(format!("{} not cached", thousands(r.to_process()))));
         lines.push(Line::from(l));
@@ -198,7 +193,7 @@ fn draw_engine(f: &mut Frame, area: Rect, e: &EngineView, s: &Snapshot) {
     let [label, chart] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(right);
     let peak = e.tps_history.iter().copied().fold(0.0, f64::max);
     f.render_widget(Line::from(dim(format!("generated tokens/s, peak {peak:.0}"))), label);
-    spark(f, chart, &e.tps_history, None, OK);
+    spark(f, chart, &e.tps_history, None, theme::current().tint);
 }
 
 fn status_line(e: &EngineView, active: Option<&Req>) -> Line<'static> {
@@ -218,8 +213,8 @@ fn status_line(e: &EngineView, active: Option<&Req>) -> Line<'static> {
     }
     if r.phase == Phase::Prefill {
         let frac = r.prefill_done as f64 / r.to_process().max(1) as f64;
-        let mut l = vec![Span::styled("Reading   ", Style::new().fg(BLUE).bold())];
-        l.extend(bar(20, &[(frac, BLUE)]));
+        let mut l = vec![Span::styled("Reading   ", Style::new().fg(theme::current().tint).bold())];
+        l.extend(bar(20, &[(frac, theme::current().tint)]));
         l.push(Span::raw(format!(" {:>3.0}%  {:.0} t/s", frac * 100.0, r.prefill_tps)));
         if r.prefill_tps > 0.0 {
             let left = r.to_process().saturating_sub(r.prefill_done) as f64 / r.prefill_tps;
@@ -229,7 +224,7 @@ fn status_line(e: &EngineView, active: Option<&Req>) -> Line<'static> {
     }
     let what = if r.thinking { "Thinking  " } else { "Writing   " };
     Line::from(vec![
-        Span::styled(what, Style::new().fg(OK).bold()),
+        Span::styled(what, Style::new().fg(theme::current().tint).bold()),
         Span::styled(format!("{:.1} tokens/s", e.decode_tps), Style::new().bold()),
         dim(format!("   {} generated, average {:.1}{queue}", thousands(r.generated), r.decode_tps())),
     ])
@@ -240,8 +235,8 @@ fn memory_use(s: &Snapshot, width: usize) -> (Vec<(f64, Color)>, Vec<Line<'stati
     let total = s.system.memory.ram_total.max(1) as f64 / GIB;
     let used = s.system.memory.ram_usage as f64 / GIB;
     let mut items: Vec<(String, f64, Color)> = vec![];
-    let mut colors = MEM_COLORS.iter().copied().cycle();
-    let mut add = |label: String, gib: f64| items.push((label, gib, colors.next().unwrap_or(ACCENT)));
+    let mut colors = theme::current().memory.iter().copied().cycle();
+    let mut add = |label: String, gib: f64| items.push((label, gib, colors.next().unwrap_or_default()));
     let mut planned = 0.0;
     for e in &s.engines {
         // Without a plan in the log, only the measured process footprint is known.
@@ -261,7 +256,7 @@ fn memory_use(s: &Snapshot, width: usize) -> (Vec<(f64, Color)>, Vec<Line<'stati
             add(format!("{} {label}", e.name), p.gib);
         }
     }
-    items.push(("rest of the system".into(), (used - planned).max(0.0), Color::Gray));
+    items.push(("rest of the system".into(), (used - planned).max(0.0), theme::current().memory_rest));
 
     let (mut lines, mut line, mut len) = (vec![], vec![], 0);
     for (label, gib, color) in &items {
@@ -293,7 +288,7 @@ fn draw_memory(f: &mut Frame, area: Rect, s: &Snapshot, parts: &[(f64, Color)], 
         _ => String::new(),
     };
     let pressure = match m.pressure_level {
-        Some(0) => Span::styled("normal", Style::new().fg(OK)),
+        Some(0) => Span::raw("normal"),
         Some(1) => Span::styled("high", Style::new().fg(WARN)),
         Some(2) => Span::styled("critical", Style::new().fg(BAD)),
         _ => dim("n/a"),
@@ -324,7 +319,8 @@ fn draw_hardware(f: &mut Frame, area: Rect, s: &Snapshot) {
     let row = |name: String, ratio: f32, mhz: u32, watt: Option<f32>, temp: Option<f32>| {
         let p = f64::from(ratio) * 100.0;
         let mut l = vec![Span::raw(format!("{name:<6}"))];
-        l.extend(bar(w, &[(p / 100.0, heat(p))]));
+        // A busy chip is normal here, not a warning.
+        l.extend(bar(w, &[(p / 100.0, theme::current().tint)]));
         l.push(Span::raw(format!(" {p:>3.0}%  {mhz:>4} MHz")));
         l.push(Span::raw(watt.map(|w| format!(" {w:>5.1} W")).unwrap_or_default()));
         l.push(Span::raw(temp.map(|t| format!(" {t:>3.0}°C")).unwrap_or_default()));
@@ -342,12 +338,12 @@ fn draw_hardware(f: &mut Frame, area: Rect, s: &Snapshot) {
     let n = lines.len() as u16;
     let [text, chart] = Layout::vertical([Constraint::Length(n), Constraint::Min(0)]).areas(inner);
     f.render_widget(Paragraph::new(lines), text);
-    spark(f, chart, &s.gpu_history, Some(100.0), BLUE);
+    spark(f, chart, &s.gpu_history, Some(100.0), theme::current().tint);
 }
 
 fn draw_procs(f: &mut Frame, area: Rect, s: &Snapshot) {
     let rows = s.procs.iter().map(|p| {
-        let style = if p.is_engine { Style::new().fg(ACCENT) } else { Style::new() };
+        let style = if p.is_engine { Style::new().bold() } else { Style::new() };
         Row::new([
             p.name.clone(),
             format!("{:>5.1}%", p.gpu),

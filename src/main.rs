@@ -3,6 +3,7 @@ mod logs;
 mod menubar;
 mod monitor;
 mod system;
+mod theme;
 mod ui;
 
 use monitor::{Monitor, Snapshot};
@@ -24,6 +25,8 @@ aitop: what local AI is doing on this Mac
   aitop --menubar       show an icon in the menu bar, with a menu
 
   --interval MS         sampling interval (default 1000, minimum 250)
+  --theme NAME          steel, green, amber or mono, for this run only;
+                        the t key changes it and remembers it
   --version             print the version
 
 Read-only: it reads the servers' logs and, for llama.cpp, GET /slots. No sudo needed.";
@@ -42,6 +45,7 @@ fn start() -> Res<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mut once, mut json, mut size, mut interval) = (false, false, (120u16, 44u16), 1000u32);
     let mut it = args.iter().peekable();
+    theme::load_saved();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--json" => json = true,
@@ -53,6 +57,13 @@ fn start() -> Res<()> {
                 }
             }
             "--interval" => interval = it.next().ok_or("--interval needs a value")?.parse::<u32>()?.max(250),
+            "--theme" => {
+                let name = it.next().ok_or("--theme needs a name")?;
+                if !theme::select(name) {
+                    let known: Vec<_> = theme::THEMES.iter().map(|t| t.name).collect();
+                    return Err(format!("unknown theme: {name} (choose from {})", known.join(", ")).into());
+                }
+            }
             "--menubar" => return menubar::launch(),
             menubar::FOREGROUND_FLAG => return menubar::run(),
             "-V" | "--version" => {
@@ -146,6 +157,10 @@ fn run(term: &mut ratatui::DefaultTerminal, rx: &mpsc::Receiver<Result<Snapshot,
                 Event::Key(k) if k.kind == KeyEventKind::Press => match k.code {
                     KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
                     KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => return Ok(()),
+                    KeyCode::Char('t') => {
+                        theme::next();
+                        dirty = true;
+                    }
                     KeyCode::Char('p') | KeyCode::Char(' ') => {
                         paused = !paused;
                         dirty = true;
