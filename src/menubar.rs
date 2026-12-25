@@ -8,9 +8,9 @@ use objc2::runtime::{AnyObject, NSObject};
 use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSCellImagePosition, NSFont, NSImage, NSMenu, NSMenuItem,
-    NSStatusBar, NSStatusItem, NSVariableStatusItemLength,
+    NSStatusBar, NSStatusItem, NSVariableStatusItemLength, NSWorkspace,
 };
-use objc2_foundation::{NSString, ns_string};
+use objc2_foundation::{NSString, NSUserDefaults, ns_string};
 use std::cell::{Cell, RefCell};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -22,6 +22,17 @@ const INTERVAL_MS: u32 = 2000;
 const AGENT: &str = "io.github.tinyworkshopdesign.aitop";
 /// Runs the icon in this process instead of a detached one.
 pub const FOREGROUND_FLAG: &str = "--menubar-foreground";
+
+/// Terminals offered in the menu when installed: name, bundle id and the arguments that make them run a
+/// command. Without arguments, the app opens an executable directly.
+const TERMINALS: [(&str, &str, Option<&[&str]>); 6] = [
+    ("Terminal", "com.apple.Terminal", None),
+    ("Ghostty", "com.mitchellh.ghostty", None),
+    ("iTerm", "com.googlecode.iterm2", None),
+    ("WezTerm", "com.github.wez.wezterm", Some(&["start", "--"])),
+    ("kitty", "net.kovidgoyal.kitty", Some(&[])),
+    ("Alacritty", "org.alacritty", Some(&["-e"])),
+];
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -116,6 +127,28 @@ fn login_enabled() -> bool {
     agent_path().is_some_and(|p| p.exists())
 }
 
+/// Bundle id of the chosen terminal; None is the system default.
+fn chosen_terminal() -> Option<String> {
+    let id = NSUserDefaults::standardUserDefaults().stringForKey(ns_string!("terminal"))?.to_string();
+    // It may have been uninstalled since.
+    installed(&id).then_some(id)
+}
+
+fn installed(id: &str) -> bool {
+    NSWorkspace::sharedWorkspace().URLForApplicationWithBundleIdentifier(&NSString::from_str(id)).is_some()
+}
+
+/// Arguments of `/usr/bin/open` that run `exe` in the given terminal.
+fn open_args(terminal: Option<&str>, exe: &str) -> Vec<String> {
+    let known = terminal.and_then(|id| TERMINALS.iter().find(|t| t.1 == id));
+    let args: Vec<&str> = match known {
+        None => vec![exe],
+        Some((_, id, None)) => vec!["-b", id, exe],
+        Some((_, id, Some(before))) => [&["-n", "-b", id, "--args"], *before, &[exe]].concat(),
+    };
+    args.into_iter().map(Into::into).collect()
+}
+
 struct Ivars {
     login: Cell<bool>,
 }
@@ -131,9 +164,26 @@ define_class!(
     impl Target {
         #[unsafe(method(openAitop:))]
         fn open_aitop(&self, _sender: Option<&AnyObject>) {
-            // The system opens an executable in the user's default terminal.
             if let Ok(exe) = std::env::current_exe() {
-                let _ = Command::new("/usr/bin/open").arg(exe).status();
+                let args = open_args(chosen_terminal().as_deref(), &exe.to_string_lossy());
+                let _ = Command::new("/usr/bin/open").args(args).status();
+            }
+        }
+
+        /// The item's tag is the position in TERMINALS, -1 for the system default.
+        #[unsafe(method(chooseTerminal:))]
+        fn choose_terminal(&self, sender: Option<&NSMenuItem>) {
+            let Some(item) = sender else { return };
+            let defaults = NSUserDefaults::standardUserDefaults();
+            let key = ns_string!("terminal");
+            match usize::try_from(item.tag()).ok().and_then(|n| TERMINALS.get(n)) {
+                Some(t) => unsafe { defaults.setObject_forKey(Some(&NSString::from_str(t.1)), key) },
+                None => defaults.removeObjectForKey(key),
+            }
+            if let Some(menu) = unsafe { item.menu() } {
+                for i in menu.itemArray() {
+                    i.setState((i.tag() == item.tag()) as isize);
+                }
             }
         }
 
@@ -176,6 +226,26 @@ fn menu_item(mtm: MainThreadMarker, title: &str, action: Option<objc2::runtime::
     }
 }
 
+/// "Open With": the system default and the known terminals that are installed.
+fn terminal_menu(mtm: MainThreadMarker, target: &Target) -> Retained<NSMenuItem> {
+    let chosen = chosen_terminal();
+    let menu = NSMenu::new(mtm);
+    let add = |title: &str, tag: isize, on: bool| {
+        let i = menu_item(mtm, title, Some(sel!(chooseTerminal:)), "");
+        i.setTag(tag);
+        i.setState(on as isize);
+        unsafe { i.setTarget(Some(target)) };
+        menu.addItem(&i);
+    };
+    add("System Default", -1, chosen.is_none());
+    for (n, (name, id, _)) in TERMINALS.iter().enumerate().filter(|(_, t)| installed(t.1)) {
+        add(name, n as isize, chosen.as_deref() == Some(id));
+    }
+    let item = menu_item(mtm, "Open With", None, "");
+    item.setSubmenu(Some(&menu));
+    item
+}
+
 impl Bar {
     fn new(mtm: MainThreadMarker) -> Self {
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
@@ -198,8 +268,10 @@ impl Bar {
         login.setState(login_enabled() as isize);
         for i in [&open, &login] {
             unsafe { i.setTarget(Some(&target)) };
-            menu.addItem(i);
         }
+        menu.addItem(&open);
+        menu.addItem(&terminal_menu(mtm, &target));
+        menu.addItem(&login);
         menu.addItem(&menu_item(mtm, "Quit", Some(sel!(terminate:)), "q"));
         item.setMenu(Some(&menu));
         Bar { item, menu, info: vec![], _target: target }
@@ -299,6 +371,15 @@ mod tests {
         set_login(&path, false).unwrap();
         assert!(!path.exists());
         std::fs::remove_dir(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn opens_in_the_chosen_terminal() {
+        assert_eq!(open_args(None, "/x/aitop"), ["/x/aitop"]);
+        assert_eq!(open_args(Some("gone.app"), "/x/aitop"), ["/x/aitop"]);
+        assert_eq!(open_args(Some("com.mitchellh.ghostty"), "/x/aitop"), ["-b", "com.mitchellh.ghostty", "/x/aitop"]);
+        let wez = ["-n", "-b", "com.github.wez.wezterm", "--args", "start", "--", "/x/aitop"];
+        assert_eq!(open_args(Some("com.github.wez.wezterm"), "/x/aitop"), wez);
     }
 
     #[test]
