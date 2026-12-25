@@ -26,7 +26,7 @@ Dal log si leggono solo numeri e stati, mai prompt o risposte.
 
 ## Motori
 
-- **ds4-server (DwarfStar)** e **mlx_vlm.server**: tutti i dati.
+- **ds4-server (DwarfStar)**, con DeepSeek, Qwen e Mistral, e **mlx_vlm.server**: tutti i dati.
 - **llama-server, mlx_lm, Ollama, vLLM**: solo CPU, GPU e memoria.
 
 ## Come leggere alcuni valori
