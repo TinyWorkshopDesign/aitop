@@ -95,6 +95,7 @@ fn agent_path() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("HOME")?).join(format!("Library/LaunchAgents/{AGENT}.plist")))
 }
 
+/// launchd restarts the icon when it ends badly; Quit ends it well, so it stays closed.
 fn agent_plist(exe: &str) -> String {
     let exe = exe.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
     format!(
@@ -105,6 +106,7 @@ fn agent_plist(exe: &str) -> String {
     <key>Label</key><string>{AGENT}</string>
     <key>ProgramArguments</key><array><string>{exe}</string><string>{FOREGROUND_FLAG}</string></array>
     <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
     <key>LimitLoadToSessionType</key><string>Aqua</string>
 </dict>
 </plist>
@@ -112,11 +114,15 @@ fn agent_plist(exe: &str) -> String {
     )
 }
 
+fn write_agent(path: &Path) -> Res<()> {
+    std::fs::create_dir_all(path.parent().ok_or("no parent folder")?)?;
+    Ok(std::fs::write(path, agent_plist(&std::env::current_exe()?.to_string_lossy()))?)
+}
+
 /// Adds or removes the login agent; it takes effect from the next login.
 fn set_login(path: &Path, on: bool) -> Res<()> {
     if on {
-        std::fs::create_dir_all(path.parent().ok_or("no parent folder")?)?;
-        std::fs::write(path, agent_plist(&std::env::current_exe()?.to_string_lossy()))?;
+        write_agent(path)?;
     } else if path.exists() {
         std::fs::remove_file(path)?;
     }
@@ -323,12 +329,47 @@ fn single_instance() -> Res<Option<std::fs::File>> {
     Ok(locked.then_some(f))
 }
 
-/// Starts the icon in its own session, so closing the terminal does not close it.
+fn launchctl(args: &[&str]) -> bool {
+    let mut c = Command::new("/bin/launchctl");
+    c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    c.status().is_ok_and(|s| s.success())
+}
+
+/// Hands the icon to launchd, so it does not end with the terminal or app that started it.
+fn start_with_launchd() -> Res<()> {
+    // Without Start at Login the file is needed only now: launchd reads it once.
+    let path = match agent_path() {
+        Some(p) if p.exists() => p,
+        _ => std::env::temp_dir().join(format!("{AGENT}.plist")),
+    };
+    write_agent(&path)?;
+    let domain = format!("gui/{}", unsafe { libc::getuid() });
+    // After Quit the old job is still loaded, and unloading it can take a moment.
+    launchctl(&["bootout", &format!("{domain}/{AGENT}")]);
+    for _ in 0..10 {
+        if launchctl(&["bootstrap", &domain, &path.to_string_lossy()]) {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    Err("launchd did not start the icon".into())
+}
+
 pub fn launch() -> Res<()> {
     if single_instance()?.is_none() {
         println!("aitop is already in the menu bar");
         return Ok(());
     }
+    // launchd refuses when the login item is switched off in System Settings.
+    if start_with_launchd().is_err() {
+        start_detached()?;
+    }
+    println!("aitop is in the menu bar. To stop it, choose Quit from its menu.");
+    Ok(())
+}
+
+/// Starts the icon in its own session, so closing the terminal does not close it.
+fn start_detached() -> Res<()> {
     let mut c = Command::new(std::env::current_exe()?);
     c.arg(FOREGROUND_FLAG).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     unsafe {
@@ -338,7 +379,6 @@ pub fn launch() -> Res<()> {
         })
     };
     c.spawn()?;
-    println!("aitop is in the menu bar. To stop it, choose Quit from its menu.");
     Ok(())
 }
 
@@ -387,5 +427,6 @@ mod tests {
         let p = agent_plist("/Users/a & b/aitop");
         assert!(p.contains("<string>/Users/a &amp; b/aitop</string>"));
         assert!(p.contains(FOREGROUND_FLAG));
+        assert!(p.contains("<key>SuccessfulExit</key><false/>"));
     }
 }
