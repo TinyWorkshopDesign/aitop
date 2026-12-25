@@ -1,4 +1,5 @@
 mod logs;
+mod menubar;
 mod monitor;
 mod system;
 mod ui;
@@ -19,6 +20,7 @@ aitop: what local AI is doing on this Mac
   aitop                 live screen
   aitop --once [WxH]    print one screen (e.g. 120x44) and exit
   aitop --json          print one snapshot as JSON and exit
+  aitop --menubar       show an icon in the menu bar, with a menu
 
   --interval MS         sampling interval (default 1000, minimum 250)
 
@@ -49,6 +51,8 @@ fn start() -> Res<()> {
                 }
             }
             "--interval" => interval = it.next().ok_or("--interval needs a value")?.parse::<u32>()?.max(250),
+            "--menubar" => return menubar::launch(),
+            menubar::FOREGROUND_FLAG => return menubar::run(),
             "-h" | "--help" => {
                 println!("{HELP}");
                 return Ok(());
@@ -82,25 +86,30 @@ fn one_shot(interval: u32) -> Res<Snapshot> {
     m.sample(interval)
 }
 
-fn live(interval: u32) -> Res<()> {
-    // Sampling blocks for the whole interval: it runs in its own thread so keys respond at once.
-    let (tx, rx) = mpsc::channel::<Result<Snapshot, String>>();
+/// Sampling blocks for the whole interval: it runs in its own thread so the interface stays responsive.
+/// Stops after an error, or when `f` returns false.
+fn sample_in_background(interval: u32, mut f: impl FnMut(Result<Snapshot, String>) -> bool + Send + 'static) {
     std::thread::spawn(move || {
         let mut m = match Monitor::new() {
             Ok(m) => m,
             Err(e) => {
-                let _ = tx.send(Err(e.to_string()));
+                f(Err(e.to_string()));
                 return;
             }
         };
         loop {
             let r = m.sample(interval).map_err(|e| e.to_string());
             let stop = r.is_err();
-            if tx.send(r).is_err() || stop {
+            if !f(r) || stop {
                 return;
             }
         }
     });
+}
+
+fn live(interval: u32) -> Res<()> {
+    let (tx, rx) = mpsc::channel();
+    sample_in_background(interval, move |r| tx.send(r).is_ok());
 
     let mut term = ratatui::try_init()?;
     let result = run(&mut term, &rx);

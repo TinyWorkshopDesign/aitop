@@ -8,7 +8,12 @@ cargo install --git https://github.com/TinyWorkshopDesign/aitop
 aitop                    # live screen (q quits, p pauses)
 aitop --once 130x46      # print one screen and exit
 aitop --json             # one snapshot as JSON, for scripts
+aitop --menubar          # icon in the menu bar
 ```
+
+The menu bar icon shows `64 t/s` while a model writes, `read 36%` while it reads a prompt and
+`stall 33s` when tokens stop. Its menu has the details, opens the full screen and can start the
+icon at login.
 
 It is read-only: it never contacts the servers, never changes them, and does not sit in the
 request path.
