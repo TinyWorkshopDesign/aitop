@@ -34,3 +34,7 @@ Dal log si leggono solo numeri e stati, mai prompt o risposte.
 - **stallo**: secondi di generazione in cui il server non ha prodotto token. Sono esclusi da `gen/s`.
 - **RAM priv.**: memoria privata del processo. Non comprende i pesi, che sono un file mappato.
 - **interrotta**: richiesta sparita dal log senza esito, di solito chiusa dal client.
+
+## Licenza
+
+[MIT](LICENSE)

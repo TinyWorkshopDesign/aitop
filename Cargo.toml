@@ -3,6 +3,8 @@ name = "aitop"
 version = "0.1.0"
 edition = "2024"
 description = "Un btop per i modelli AI locali su Apple Silicon"
+license = "MIT"
+repository = "https://github.com/TinyWorkshopDesign/aitop"
 
 [dependencies]
 core-foundation = "0.10.1"
