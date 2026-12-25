@@ -13,7 +13,10 @@ const OK: Color = Color::Green;
 const WARN: Color = Color::Yellow;
 const BAD: Color = Color::Red;
 const ACCENT: Color = Color::Cyan;
-const MEM_COLORS: [Color; 5] = [Color::Magenta, Color::Blue, Color::Cyan, Color::LightMagenta, Color::LightBlue];
+/// A fixed shade: the terminal's own blue is often too dark to read on a dark background.
+const BLUE: Color = Color::Indexed(33);
+const ORANGE: Color = Color::Indexed(208);
+const MEM_COLORS: [Color; 5] = [Color::Magenta, BLUE, Color::Cyan, Color::LightMagenta, ORANGE];
 
 fn panel(title: &str) -> Block<'_> {
     Block::bordered()
@@ -171,7 +174,7 @@ fn draw_engine(f: &mut Frame, area: Rect, e: &EngineView, s: &Snapshot) {
         let mut l = vec![Span::raw("KV cache  ")];
         l.extend(bar(20, &[(hit, OK)]));
         l.push(Span::raw(format!(" {:>3.0}%  ", hit * 100.0)));
-        l.push(dim(format!("{} read from scratch", thousands(r.to_process()))));
+        l.push(dim(format!("{} not cached", thousands(r.to_process()))));
         lines.push(Line::from(l));
     }
     let t = &e.log.totals;
@@ -215,8 +218,8 @@ fn status_line(e: &EngineView, active: Option<&Req>) -> Line<'static> {
     }
     if r.phase == Phase::Prefill {
         let frac = r.prefill_done as f64 / r.to_process().max(1) as f64;
-        let mut l = vec![Span::styled("Reading   ", Style::new().fg(Color::Blue).bold())];
-        l.extend(bar(20, &[(frac, Color::Blue)]));
+        let mut l = vec![Span::styled("Reading   ", Style::new().fg(BLUE).bold())];
+        l.extend(bar(20, &[(frac, BLUE)]));
         l.push(Span::raw(format!(" {:>3.0}%  {:.0} t/s", frac * 100.0, r.prefill_tps)));
         if r.prefill_tps > 0.0 {
             let left = r.to_process().saturating_sub(r.prefill_done) as f64 / r.prefill_tps;
@@ -339,7 +342,7 @@ fn draw_hardware(f: &mut Frame, area: Rect, s: &Snapshot) {
     let n = lines.len() as u16;
     let [text, chart] = Layout::vertical([Constraint::Length(n), Constraint::Min(0)]).areas(inner);
     f.render_widget(Paragraph::new(lines), text);
-    spark(f, chart, &s.gpu_history, Some(100.0), Color::Blue);
+    spark(f, chart, &s.gpu_history, Some(100.0), BLUE);
 }
 
 fn draw_procs(f: &mut Frame, area: Rect, s: &Snapshot) {
