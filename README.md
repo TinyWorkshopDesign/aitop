@@ -19,7 +19,7 @@ The menu bar icon shows `64 t/s` while a model writes, `read 36%` while it reads
 `stall 33s` when tokens stop. Its menu has the details, opens the full screen and can start the
 icon at login. "Open With" chooses the terminal: Terminal, Ghostty, iTerm, WezTerm, kitty or Alacritty.
 
-<img src="docs/menubar.png" width="351" alt="The menu of the menu bar icon: speed, context, GPU and memory">
+<img src="docs/menubar.png" width="353" alt="The menu of the menu bar icon: speed, context, GPU and memory">
 
 It is read-only: it never changes the servers and does not sit in the request path. It reads their
 logs and, for llama.cpp only, asks the local server for `GET /slots`.
