@@ -1,5 +1,5 @@
-//! Lettura dei log dei server: da qui arrivano token, contesto, cache e memoria pianificata.
-//! Si estraggono solo numeri e stati, mai il testo di prompt o risposte.
+//! Reads the server logs: the source of tokens, context, cache and planned memory.
+//! Only numbers and states are extracted, never the text of prompts or answers.
 
 use serde::Serialize;
 use std::collections::VecDeque;
@@ -8,12 +8,12 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
 const MAX_DONE: usize = 200;
-/// Al primo avvio si legge al massimo questa coda del log.
+/// On first read, at most this much of the end of the log is parsed.
 const MAX_BACKLOG: u64 = 16 * 1024 * 1024;
-/// Un intervallo tra due righe di decode conta come stallo solo oltre questa durata.
+/// A gap between two decode lines counts as a stall only beyond this length.
 const STALL_MIN_SECS: f64 = 10.0;
-/// Esito assegnato alle richieste che il client ha chiuso: ds4 spesso non scrive nulla.
-pub const CANCELLED: &str = "interrotta";
+/// Result given to requests the client closed: ds4 often logs nothing for them.
+pub const CANCELLED: &str = "cancelled";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -30,20 +30,20 @@ pub struct Req {
     pub start_ts: i64,
     pub last_ts: i64,
     pub phase: Phase,
-    /// Token di prompt riusati dalla cache KV.
+    /// Prompt tokens reused from the KV cache.
     pub cached: u64,
-    /// Token di prompt totali (riusati + elaborati).
+    /// Total prompt tokens (reused + processed).
     pub prompt: u64,
     pub prefill_done: u64,
     pub prefill_tps: f64,
     pub prefill_secs: f64,
-    /// Posizione attuale nel contesto.
+    /// Current position in the context.
     pub ctx_pos: u64,
     pub generated: u64,
-    /// Velocità dell'ultimo blocco di token.
+    /// Speed of the latest block of tokens.
     pub live_tps: f64,
     pub decode_secs: f64,
-    /// Secondi di decode in cui il server non ha prodotto token.
+    /// Decode seconds in which the server produced no tokens.
     pub stall_secs: f64,
     pub thinking: bool,
     pub finish: Option<String>,
@@ -79,7 +79,7 @@ impl Req {
         self.prompt.saturating_sub(self.cached)
     }
 
-    /// Velocità media di generazione, esclusi gli stalli.
+    /// Average generation speed, stalls excluded.
     pub fn decode_tps(&self) -> f64 {
         let secs = self.decode_secs - self.stall_secs;
         if secs > 0.0 { self.generated as f64 / secs } else { 0.0 }
@@ -110,7 +110,7 @@ impl Req {
 pub struct Totals {
     pub requests: u64,
     pub errors: u64,
-    /// Chiuse dal client prima della fine; non contano in `requests` né nei token.
+    /// Closed by the client before the end; not counted in `requests` or in the tokens.
     pub cancelled: u64,
     pub prompt_tokens: u64,
     pub cached_tokens: u64,
@@ -119,7 +119,7 @@ pub struct Totals {
     pub stall_secs: f64,
 }
 
-/// Una voce della memoria pianificata dal motore, es. ("KV", 2.84).
+/// One entry of the engine's memory plan, e.g. ("KV", 2.84).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct MemPart {
     pub label: String,
@@ -132,7 +132,7 @@ pub enum Format {
     MlxVlm,
 }
 
-/// Stato ricostruito dal log, relativo all'ultimo avvio del server.
+/// State rebuilt from the log, since the server last started.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct LogState {
     pub active: Vec<Req>,
@@ -141,13 +141,13 @@ pub struct LogState {
     pub mem_plan: Vec<MemPart>,
     #[serde(skip)]
     pending_miss: Option<String>,
-    /// Il server elabora più richieste insieme (--batched-session).
+    /// The server processes several requests at once (--batched-session).
     #[serde(skip)]
     pub batched: bool,
 }
 
 fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {
-    // La chiave deve iniziare a inizio riga o dopo uno spazio.
+    // The key must be at the start of the line or follow a space.
     let mut from = 0;
     while let Some(i) = line[from..].find(key) {
         let at = from + i;
@@ -163,7 +163,7 @@ fn num<T: std::str::FromStr>(line: &str, key: &str) -> Option<T> {
     field(line, key)?.trim_end_matches(['s', ',']).parse().ok()
 }
 
-/// Durata in coda alla riga, es. "... 10.537s".
+/// Duration at the end of the line, e.g. "... 10.537s".
 fn tail_secs(line: &str) -> Option<f64> {
     line.split_whitespace().last()?.strip_suffix('s')?.parse().ok()
 }
@@ -192,7 +192,7 @@ fn hms(s: &str) -> Option<(i32, i32, i32)> {
     Some((p.next()??, p.next()??, p.next()??))
 }
 
-/// "1225 08:23:51 resto": il log di ds4 non riporta l'anno.
+/// "1225 08:23:51 rest": the ds4 log does not include the year.
 fn ds4_ts(line: &str, now: i64) -> Option<(i64, &str)> {
     let (date, rest) = line.split_once(' ')?;
     let (time, rest) = rest.split_once(' ')?;
@@ -211,7 +211,7 @@ fn ds4_ts(line: &str, now: i64) -> Option<(i64, &str)> {
     Some((ts, rest))
 }
 
-/// "2026-12-19 13:46:16,954 - INFO - resto"
+/// "2026-12-19 13:46:16,954 - INFO - rest"
 fn mlx_ts(line: &str) -> Option<(i64, &str)> {
     let (date, rest) = line.split_once(' ')?;
     let (time, rest) = rest.split_once(',')?;
@@ -227,7 +227,7 @@ impl LogState {
         *self = LogState { batched: self.batched, ..Default::default() };
     }
 
-    /// La richiesta aperta con l'attività più recente.
+    /// The open request with the most recent activity.
     pub fn current(&self) -> Option<&Req> {
         self.active.iter().max_by_key(|r| r.last_ts)
     }
@@ -270,7 +270,7 @@ impl LogState {
     }
 
     fn ds4(&mut self, line: &str, now: i64) -> Option<()> {
-        // Prima riga utile di ogni avvio: azzera tutto ciò che era del processo precedente.
+        // First useful line of every start: drops everything from the previous process.
         if let Some(plan) = line.strip_prefix("ds4: memory: ") {
             self.reset();
             self.mem_plan = parse_mem_plan(plan);
@@ -290,7 +290,7 @@ impl LogState {
         let (a, b) = span(ctx)?;
 
         if msg.ends_with("prompt start") {
-            // Senza batching c'è una richiesta alla volta: se ne parte un'altra, la precedente è chiusa.
+            // Without batching there is one request at a time: if another starts, the previous one is over.
             while !self.batched && !self.active.is_empty() {
                 self.cancel(0);
             }
@@ -300,7 +300,7 @@ impl LogState {
             return None;
         }
         if msg.contains(" decoding chunk=") {
-            // Le righe di decode non hanno un id: si riconoscono dalla posizione nel contesto.
+            // Decode lines carry no id: they are matched by their position in the context.
             let i = match self.active.iter().position(|r| r.prompt + r.generated == a) {
                 Some(i) => i,
                 None if self.active.len() == 1 => 0,
@@ -314,7 +314,7 @@ impl LogState {
         }
         let i = self.active.iter().position(|r| r.key == ctx)?;
         if let Some(reason) = field(msg, "finish=") {
-            // L'ultimo totale fa fede anche se il decode è durato meno di un blocco.
+            // The final total is authoritative even if decoding took less than one block.
             self.active[i].generated = num(msg, "gen=").unwrap_or(self.active[i].generated);
             self.finish(i, ts, reason, tail_secs(msg).unwrap_or(0.0));
             return None;
@@ -401,7 +401,7 @@ fn parse_mem_plan(s: &str) -> Vec<MemPart> {
         .collect()
 }
 
-/// Segue un file di log, tollerando rotazione e troncamento.
+/// Follows a log file, tolerating rotation and truncation.
 pub struct Tail {
     pub path: PathBuf,
     pub format: Format,
@@ -420,7 +420,7 @@ impl Tail {
         let mut f = File::open(&self.path)?;
         let len = f.metadata()?.len();
         if len < self.offset {
-            // Troncato in place da rotate-logs.sh: si rilegge quello che è rimasto.
+            // Truncated in place by log rotation: read again what is left.
             let plan = std::mem::take(&mut self.state.mem_plan);
             self.state.reset();
             self.state.mem_plan = plan;

@@ -1,4 +1,4 @@
-//! Letture di macOS senza sudo: processi, tempo GPU per processo, limite Metal.
+//! macOS readings without sudo: processes, per-process GPU time, Metal limit.
 
 use core_foundation::array::CFArray;
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
@@ -41,7 +41,7 @@ fn for_each(iter: u32, mut f: impl FnMut(u32)) {
     unsafe { IOObjectRelease(iter) };
 }
 
-/// Somma di accumulatedGPUTime (ns) di un client dell'acceleratore.
+/// Sum of accumulatedGPUTime (ns) for one accelerator client.
 fn client_gpu_ns(client: u32) -> u64 {
     let Some(usage) = property(client, "AppUsage").and_then(|p| p.downcast_into::<CFArray>()) else {
         return 0;
@@ -59,7 +59,7 @@ fn client_gpu_ns(client: u32) -> u64 {
         .sum()
 }
 
-/// pid -> tempo GPU accumulato in ns, dai client aperti sull'acceleratore.
+/// pid -> accumulated GPU time in ns, from the clients open on the accelerator.
 pub fn gpu_time_by_pid() -> HashMap<i32, u64> {
     let mut out = HashMap::new();
     let mut services = 0;
@@ -91,8 +91,8 @@ pub struct Usage {
     pub footprint: u64,
 }
 
-/// None per i processi di altri utenti (es. WindowServer).
-#[allow(deprecated)] // libc rimanda a mach2 per mach_timebase_info: non vale una dipendenza in più
+/// None for other users' processes (e.g. WindowServer).
+#[allow(deprecated)] // libc points to mach2 for mach_timebase_info: not worth another dependency
 pub fn usage(pid: i32) -> Option<Usage> {
     static TICK: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     let tick = *TICK.get_or_init(|| {
@@ -138,13 +138,13 @@ pub fn argv(pid: i32) -> Option<Vec<String>> {
     buf.truncate(size);
     let argc = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?).max(0) as usize;
     let rest = &buf[4..];
-    // percorso dell'eseguibile, riempimento di NUL, poi argc stringhe
+    // executable path, NUL padding, then argc strings
     let path_end = rest.iter().position(|&b| b == 0)?;
     let start = path_end + rest[path_end..].iter().position(|&b| b != 0)?;
     Some(rest[start..].split(|&b| b == 0).take(argc).map(|a| String::from_utf8_lossy(a).into_owned()).collect())
 }
 
-/// File regolare a cui punta un descrittore del processo (es. stdout rediretto sul log).
+/// Regular file a process descriptor points to (e.g. stdout redirected to the log).
 pub fn fd_file(pid: i32, fd: i32) -> Option<PathBuf> {
     const PROC_PIDFDVNODEPATHINFO: c_int = 2;
     // struct vnode_fdinfowithpath: proc_fileinfo (24) + vnode_info (152) + path[1024]

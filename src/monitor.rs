@@ -1,4 +1,4 @@
-//! Trova i motori AI in esecuzione e produce una fotografia al secondo.
+//! Finds the running AI engines and produces one snapshot per second.
 
 use crate::logs::{Format, LogState, Phase, Tail};
 use crate::system;
@@ -8,14 +8,14 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 const HISTORY: usize = 400;
-/// Ogni quanti campioni si cercano nuovi processi.
+/// How many samples pass between searches for new processes.
 const DISCOVERY_EVERY: u32 = 3;
 const DECODE_SILENCE: i64 = 10;
 const PREFILL_SILENCE: i64 = 45;
-/// Sotto questa percentuale di GPU il modello è considerato fermo.
+/// Below this GPU percentage the model is considered idle.
 const GPU_WORKING: f64 = 5.0;
-/// macOS aggiorna il tempo GPU di un processo solo a fine command buffer, che può durare secondi:
-/// su un singolo campione si leggerebbero 0% e poi 250%.
+/// macOS updates a process's GPU time only when a command buffer ends, which can take seconds:
+/// single samples would read 0% and then 250%.
 const GPU_WINDOW: Duration = Duration::from_secs(8);
 const GIB: f64 = 1_073_741_824.0;
 
@@ -39,7 +39,7 @@ impl Kind {
             _ if !base.starts_with("python") => return None,
             _ => {}
         }
-        // Per Python conta solo il modulo o lo script lanciato, non il resto degli argomenti.
+        // For Python only the launched module or script counts, not the other arguments.
         let target = args.iter().skip(1).find(|a| !a.starts_with('-'))?;
         let target = target.rsplit('/').next()?;
         if target.starts_with("mlx_vlm") {
@@ -92,15 +92,15 @@ pub struct EngineView {
     pub model: String,
     pub port: Option<u16>,
     pub ctx_max: Option<u64>,
-    /// false = il motore non pubblica dati sui token che aitop sa leggere.
+    /// false = the engine publishes no token data that aitop can read.
     pub has_token_data: bool,
     pub cpu: f64,
     pub gpu: f64,
     pub footprint: u64,
     pub decode_tps: f64,
-    /// Secondi senza token mentre una richiesta è in corso e la GPU lavora, oltre la soglia normale.
+    /// Seconds without tokens while a request is open and the GPU is busy, beyond the normal threshold.
     pub stalled_for: Option<i64>,
-    /// Richiesta senza esito ma GPU ferma: di solito il client l'ha interrotta.
+    /// Request with no result but an idle GPU: usually the client cancelled it.
     pub abandoned: bool,
     pub log: LogState,
     #[serde(skip)]
@@ -112,7 +112,7 @@ pub struct Proc {
     pub pid: i32,
     pub name: String,
     pub gpu: f64,
-    /// None = processo di un altro utente, non leggibile senza sudo.
+    /// None = another user's process, not readable without sudo.
     pub cpu: Option<f64>,
     pub footprint: Option<u64>,
     pub is_engine: bool,
@@ -139,7 +139,7 @@ pub struct Snapshot {
     pub alerts: Vec<Alert>,
     pub engines: Vec<EngineView>,
     pub procs: Vec<Proc>,
-    /// Massimo di memoria che Metal può tenere residente, in byte.
+    /// Most memory Metal can keep resident, in bytes.
     pub metal_limit: Option<u64>,
     pub system: Metrics,
     #[serde(skip)]
@@ -151,10 +151,10 @@ type Times = HashMap<i32, u64>;
 pub struct Monitor {
     sampler: Sampler,
     engines: Vec<Engine>,
-    /// Eseguibili già esaminati: evita di rileggere gli argomenti di ogni processo.
+    /// Executables already inspected: avoids reading every process's arguments again.
     seen: HashMap<i32, String>,
     ticks: u32,
-    /// Letture (istante, CPU, GPU) dell'ultima GPU_WINDOW, dalla più vecchia.
+    /// Readings (instant, CPU, GPU) of the last GPU_WINDOW, oldest first.
     readings: VecDeque<(Instant, Times, Times)>,
     gpu_history: VecDeque<f64>,
 }
@@ -176,7 +176,7 @@ fn arg<'a>(args: &'a [String], names: &[&str]) -> Option<&'a str> {
     })
 }
 
-/// Alias dal registry del router (~/MLX/models.conf): alias|tipo|porta|cartella|id|
+/// Alias from an optional registry (~/MLX/models.conf): alias|type|port|folder|id|
 fn alias_for_port(port: u16) -> Option<String> {
     let path = std::env::var("AITOP_MODELS_CONF")
         .ok()
@@ -204,7 +204,7 @@ impl Monitor {
         let mut alive = HashMap::new();
         for pid in system::pids() {
             let Some(exe) = system::exe_path(pid) else { continue };
-            // Un exec cambia l'eseguibile a parità di pid, quindi si confronta anche quello.
+            // An exec changes the executable but keeps the pid, so both are compared.
             if self.seen.get(&pid) != Some(&exe) {
                 self.engines.retain(|e| e.pid != pid);
                 self.engines.extend(Self::inspect(pid, &exe));
@@ -235,7 +235,7 @@ impl Monitor {
         Some(Engine { pid, kind, name, model, port, ctx_max, tail, tps_history: VecDeque::new() })
     }
 
-    /// Blocca per `ms` millisecondi e restituisce i consumi misurati in quell'intervallo.
+    /// Blocks for `ms` milliseconds and returns the usage measured in that interval.
     pub fn sample(&mut self, ms: u32) -> Result<Snapshot, Box<dyn std::error::Error>> {
         if self.ticks % DISCOVERY_EVERY == 0 {
             self.discover();
@@ -248,7 +248,7 @@ impl Monitor {
         let cur = self.times();
         let pct = |now: &Times, old: &Times, since: Instant, pid: i32| -> Option<f64> {
             let v = *now.get(&pid)?;
-            // Un processo appena apparso non ha ancora un intervallo su cui misurare.
+            // A process that has just appeared has no interval to measure over yet.
             let used = v.saturating_sub(*old.get(&pid).unwrap_or(&v)) as f64;
             Some(used / (cur.0 - since).as_nanos().max(1) as f64 * 100.0)
         };
@@ -259,7 +259,7 @@ impl Monitor {
 
         let mut engines = vec![];
         for e in &mut self.engines {
-            // Un log illeggibile non deve fermare il monitor: restano CPU, GPU e memoria.
+            // An unreadable log must not stop the monitor: CPU, GPU and memory remain.
             let readable = e.tail.as_mut().is_some_and(|t| t.poll(now).is_ok());
             let log = e.tail.as_ref().map(|t| t.state.clone()).unwrap_or_default();
             let silence = |r: &crate::logs::Req| now - r.last_ts;
@@ -355,7 +355,7 @@ pub fn thousands(n: u64) -> String {
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
         if i > 0 && (s.len() - i) % 3 == 0 {
-            out.push('.');
+            out.push(',');
         }
         out.push(c);
     }
@@ -368,41 +368,41 @@ fn alerts(s: &Snapshot) -> Vec<Alert> {
     for e in &s.engines {
         let n = &e.name;
         if let Some(secs) = e.stalled_for {
-            add(Level::Bad, format!("{n}: nessun token da {secs}s con una richiesta in corso (GPU del modello {:.0}%)", e.gpu));
+            add(Level::Bad, format!("{n}: no tokens for {secs}s with a request open (model GPU {:.0}%)", e.gpu));
         }
         let req = e.log.current().or(e.log.done.front());
         if let (Some(r), Some(max)) = (req, e.ctx_max) {
             let pct = r.ctx_pos as f64 / max as f64 * 100.0;
             if pct >= 90.0 {
-                add(Level::Warn, format!("{n}: contesto pieno al {pct:.0}%, restano {} token", thousands(max.saturating_sub(r.ctx_pos))));
+                add(Level::Warn, format!("{n}: context {pct:.0}% full, {} tokens left", thousands(max.saturating_sub(r.ctx_pos))));
             }
         }
         if let Some(r) = req.filter(|r| r.to_process() > 20_000 && r.cached * 10 < r.prompt) {
             let why = r.cache_miss.as_deref().map(|m| format!(" ({m})")).unwrap_or_default();
-            add(Level::Warn, format!("{n}: cache KV non riusata{why}, {} token di prompt riletti da capo", thousands(r.to_process())));
+            add(Level::Warn, format!("{n}: KV cache not reused{why}, {} prompt tokens read from scratch", thousands(r.to_process())));
         }
         let t = &e.log.totals;
         if t.stalled_requests > 0 {
-            add(Level::Warn, format!("{n}: {} richieste su {} hanno avuto stalli, {} persi in tutto", t.stalled_requests, t.requests, duration(t.stall_secs)));
+            add(Level::Warn, format!("{n}: {} of {} requests stalled, {} lost in total", t.stalled_requests, t.requests, duration(t.stall_secs)));
         }
     }
     let m = &s.system.memory;
     match m.pressure_level {
-        Some(2) => add(Level::Bad, "Memoria: pressione critica, macOS può chiudere i modelli".into()),
-        Some(1) => add(Level::Warn, "Memoria: pressione alta".into()),
+        Some(2) => add(Level::Bad, "Memory: critical pressure, macOS may kill the models".into()),
+        Some(1) => add(Level::Warn, "Memory: high pressure".into()),
         _ => {}
     }
     if m.swap_usage as f64 > GIB {
-        add(Level::Warn, format!("Memoria: {:.1} GiB in swap", m.swap_usage as f64 / GIB));
+        add(Level::Warn, format!("Memory: {:.1} GiB in swap", m.swap_usage as f64 / GIB));
     }
     if let (Some(used), Some(limit)) = (s.system.gpu_mem_in_use, s.metal_limit) {
         if used as f64 > limit as f64 * 0.95 {
-            add(Level::Bad, "GPU: memoria Metal quasi al limite".into());
+            add(Level::Bad, "GPU: Metal memory close to its limit".into());
         }
     }
     let busy = s.engines.iter().any(|e| !e.log.active.is_empty() && !e.abandoned);
     if let Some(p) = s.procs.iter().find(|p| busy && !p.is_engine && p.gpu > 15.0) {
-        add(Level::Warn, format!("GPU: {} ne usa il {:.0}% mentre il modello lavora", p.name, p.gpu));
+        add(Level::Warn, format!("GPU: {} is using {:.0}% while the model is working", p.name, p.gpu));
     }
     out
 }
@@ -436,7 +436,7 @@ mod tests {
 
     #[test]
     fn formats_numbers() {
-        assert_eq!(thousands(122_789), "122.789");
+        assert_eq!(thousands(122_789), "122,789");
         assert_eq!(thousands(12), "12");
         assert_eq!(duration(186.0), "3m06s");
         assert_eq!(arg(&args("x --port=81 -m a"), &["--port"]), Some("81"));

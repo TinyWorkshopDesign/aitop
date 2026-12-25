@@ -1,40 +1,53 @@
 # aitop
 
-Un btop per i modelli AI locali su Apple Silicon: token al secondo, contesto, cache KV,
-memoria divisa per uso, GPU per processo, consumi. Un solo binario, senza sudo.
+A btop for local AI models on Apple Silicon: tokens per second, context, KV cache,
+memory broken down by use, per-process GPU and power. One small binary, no sudo.
 
 ```sh
-cargo install --path .   # installa in ~/.cargo/bin
-aitop                    # schermata live (q esce, p mette in pausa)
-aitop --once 130x46      # stampa una schermata ed esce
-aitop --json             # fotografia in JSON, per script
+cargo install --git https://github.com/TinyWorkshopDesign/aitop
+aitop                    # live screen (q quits, p pauses)
+aitop --once 130x46      # print one screen and exit
+aitop --json             # one snapshot as JSON, for scripts
 ```
 
-È in sola lettura: non contatta i server, non li modifica e non sta nel percorso delle richieste.
+It is read-only: it never contacts the servers, never changes them, and does not sit in the
+request path.
 
-## Da dove arrivano i dati
+## Where the data comes from
 
-| Dato | Fonte |
+| Data | Source |
 | --- | --- |
-| Token/s, prefill, contesto, cache, stalli | log del server, trovato dal suo stdout/stderr |
-| Pesi, KV e buffer | piano di memoria che ds4 scrive nel log all'avvio |
-| GPU per processo | IOKit, media su 8 secondi |
-| CPU, RAM, frequenze, watt, temperature | [macmon](https://github.com/vladkens/macmon) come libreria |
-| Nomi dei modelli | `~/MLX/models.conf` (o `AITOP_MODELS_CONF`), in base alla porta |
+| Tokens/s, prefill, context, cache, stalls | the server's log, found through its stdout/stderr |
+| Weights, KV and buffers | the memory plan ds4 logs at startup |
+| Per-process GPU | IOKit, averaged over 8 seconds |
+| CPU, RAM, clocks, watts, temperatures | [macmon](https://github.com/vladkens/macmon), used as a library |
+| Model names | optional `~/MLX/models.conf` (or `AITOP_MODELS_CONF`), matched by port |
 
-Dal log si leggono solo numeri e stati, mai prompt o risposte.
+Only numbers and states are read from the logs, never prompts or answers.
 
-## Motori
+The server's output must be redirected to a file, otherwise there is no log to read and
+aitop shows only CPU, GPU and memory.
 
-- **ds4-server (DwarfStar)**, con DeepSeek, Qwen e Mistral, e **mlx_vlm.server**: tutti i dati.
-- **llama-server, mlx_lm, Ollama, vLLM**: solo CPU, GPU e memoria.
+## Engines
 
-## Come leggere alcuni valori
+- **ds4-server (DwarfStar)**, with DeepSeek, Qwen and Mistral, and **mlx_vlm.server**: everything.
+- **llama-server, mlx_lm, Ollama, vLLM**: CPU, GPU and memory only.
 
-- **stallo**: secondi di generazione in cui il server non ha prodotto token. Sono esclusi da `gen/s`.
-- **RAM priv.**: memoria privata del processo. Non comprende i pesi, che sono un file mappato.
-- **interrotta**: richiesta sparita dal log senza esito, di solito chiusa dal client.
+## Reading some of the values
 
-## Licenza
+- **stall**: generation seconds in which the server produced no tokens. Excluded from `gen/s`.
+- **RAM priv.**: the process's private memory. It does not include the weights, which are a mapped file.
+- **cancelled**: a request that left the log without a result, usually closed by the client.
+
+## Model names
+
+`models.conf` has one model per line; aitop reads the first field (the name) and the third
+(the port):
+
+```
+my-model|ds4|8101|
+```
+
+## License
 
 [MIT](LICENSE)

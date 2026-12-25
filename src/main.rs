@@ -8,21 +8,21 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// Campioni presi da --once e --json: abbastanza da misurare la GPU per processo.
+/// Samples taken by --once and --json: enough to measure per-process GPU.
 const ONE_SHOT_SAMPLES: usize = 5;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 const HELP: &str = "\
-aitop: cosa sta facendo l'AI locale su questo Mac
+aitop: what local AI is doing on this Mac
 
-  aitop                 schermata live
-  aitop --once [LxA]    stampa una schermata (es. 120x44) ed esce
-  aitop --json          stampa una fotografia in JSON ed esce
+  aitop                 live screen
+  aitop --once [WxH]    print one screen (e.g. 120x44) and exit
+  aitop --json          print one snapshot as JSON and exit
 
-  --interval MS         intervallo di campionamento (default 1000, minimo 250)
+  --interval MS         sampling interval (default 1000, minimum 250)
 
-Sola lettura: non contatta né modifica i server. Non serve sudo.";
+Read-only: it never contacts or changes the servers. No sudo needed.";
 
 fn main() -> std::process::ExitCode {
     match start() {
@@ -48,12 +48,12 @@ fn start() -> Res<()> {
                     it.next();
                 }
             }
-            "--interval" => interval = it.next().ok_or("--interval richiede un valore")?.parse::<u32>()?.max(250),
+            "--interval" => interval = it.next().ok_or("--interval needs a value")?.parse::<u32>()?.max(250),
             "-h" | "--help" => {
                 println!("{HELP}");
                 return Ok(());
             }
-            other => return Err(format!("opzione sconosciuta: {other}\n\n{HELP}").into()),
+            other => return Err(format!("unknown option: {other}\n\n{HELP}").into()),
         }
     }
     if json {
@@ -83,7 +83,7 @@ fn one_shot(interval: u32) -> Res<Snapshot> {
 }
 
 fn live(interval: u32) -> Res<()> {
-    // Il campionamento blocca per tutto l'intervallo: sta in un thread suo, così i tasti rispondono subito.
+    // Sampling blocks for the whole interval: it runs in its own thread so keys respond at once.
     let (tx, rx) = mpsc::channel::<Result<Snapshot, String>>();
     std::thread::spawn(move || {
         let mut m = match Monitor::new() {
@@ -110,7 +110,7 @@ fn live(interval: u32) -> Res<()> {
 
 fn run(term: &mut ratatui::DefaultTerminal, rx: &mpsc::Receiver<Result<Snapshot, String>>) -> Res<()> {
     let (mut shown, mut paused) = (None::<Snapshot>, false);
-    term.draw(|f| f.render_widget("Prima misura in corso…", f.area()))?;
+    term.draw(|f| f.render_widget("Taking the first measurement…", f.area()))?;
     loop {
         let mut dirty = false;
         loop {
@@ -123,7 +123,7 @@ fn run(term: &mut ratatui::DefaultTerminal, rx: &mpsc::Receiver<Result<Snapshot,
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
-                Err(mpsc::TryRecvError::Disconnected) => return Err("campionamento interrotto".into()),
+                Err(mpsc::TryRecvError::Disconnected) => return Err("sampling stopped".into()),
             }
         }
         if event::poll(Duration::from_millis(100))? {
