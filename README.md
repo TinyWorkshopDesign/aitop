@@ -7,8 +7,25 @@ memory broken down by use, per-process GPU and power. One small binary, no sudo.
 
 *A real run on an M5 Max with 128 GB. Other apps are left out of the process table in this picture.*
 
+## Install
+
+Ready-made, for Apple Silicon:
+
+```sh
+curl -L https://github.com/TinyWorkshopDesign/aitop/releases/latest/download/aitop-macos-arm64.tar.gz | tar xz
+./aitop                  # move it to a folder in your PATH to run it from anywhere
+```
+
+It is not notarized by Apple: if you download it with a browser, macOS blocks it until you run
+`xattr -d com.apple.quarantine aitop`. Or build it yourself, with Rust:
+
 ```sh
 cargo install --git https://github.com/TinyWorkshopDesign/aitop
+```
+
+## Use
+
+```sh
 aitop                    # live screen (q quits, p pauses)
 aitop --once 130x46      # print one screen and exit
 aitop --json             # one snapshot as JSON, for scripts

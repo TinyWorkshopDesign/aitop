@@ -24,6 +24,7 @@ aitop: what local AI is doing on this Mac
   aitop --menubar       show an icon in the menu bar, with a menu
 
   --interval MS         sampling interval (default 1000, minimum 250)
+  --version             print the version
 
 Read-only: it reads the servers' logs and, for llama.cpp, GET /slots. No sudo needed.";
 
@@ -54,6 +55,10 @@ fn start() -> Res<()> {
             "--interval" => interval = it.next().ok_or("--interval needs a value")?.parse::<u32>()?.max(250),
             "--menubar" => return menubar::launch(),
             menubar::FOREGROUND_FLAG => return menubar::run(),
+            "-V" | "--version" => {
+                println!("aitop {}", env!("CARGO_PKG_VERSION"));
+                return Ok(());
+            }
             "-h" | "--help" => {
                 println!("{HELP}");
                 return Ok(());
