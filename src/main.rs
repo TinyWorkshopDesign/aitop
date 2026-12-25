@@ -1,3 +1,4 @@
+mod llama;
 mod logs;
 mod menubar;
 mod monitor;
@@ -24,7 +25,7 @@ aitop: what local AI is doing on this Mac
 
   --interval MS         sampling interval (default 1000, minimum 250)
 
-Read-only: it never contacts or changes the servers. No sudo needed.";
+Read-only: it reads the servers' logs and, for llama.cpp, GET /slots. No sudo needed.";
 
 fn main() -> std::process::ExitCode {
     match start() {

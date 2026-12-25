@@ -7,6 +7,7 @@ use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_int, c_void};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::PathBuf;
 
 #[link(name = "IOKit", kind = "framework")]
@@ -159,6 +160,56 @@ pub fn fd_file(pid: i32, fd: i32) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// Address on which the process accepts TCP connections, whatever its arguments say.
+pub fn listening(pid: i32) -> Option<SocketAddr> {
+    const PROC_PIDFDSOCKETINFO: c_int = 3;
+    const PROX_FDTYPE_SOCKET: u32 = 2;
+    const SOCKINFO_TCP: i32 = 2;
+    const TSI_S_LISTEN: i32 = 1;
+    // struct socket_fdinfo, from <sys/proc_info.h>
+    const SIZE: usize = 792;
+    const KIND: usize = 256;
+    const LPORT: usize = 268;
+    const VFLAG: usize = 288;
+    const LADDR: usize = 312;
+    const STATE: usize = 344;
+    let mut fds = vec![0u32; 2 * 4096];
+    let cap = (fds.len() * 4) as c_int;
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), cap) }.max(0);
+    fds.truncate(n as usize / 4);
+    let mut found: Vec<SocketAddr> = fds
+        .chunks_exact(2)
+        .filter(|fd| fd[1] == PROX_FDTYPE_SOCKET)
+        .filter_map(|fd| {
+            let mut b = [0u8; SIZE];
+            let (ptr, len) = (b.as_mut_ptr().cast(), SIZE as c_int);
+            if unsafe { proc_pidfdinfo(pid, fd[0] as c_int, PROC_PIDFDSOCKETINFO, ptr, len) } != len {
+                return None;
+            }
+            let int = |at: usize| i32::from_ne_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+            if int(KIND) != SOCKINFO_TCP || int(STATE) != TSI_S_LISTEN {
+                return None;
+            }
+            // Network byte order in the low half; IPv4 sits in the last 4 bytes of the address.
+            let port = u16::from_be_bytes([b[LPORT], b[LPORT + 1]]);
+            let v6: [u8; 16] = b[LADDR..LADDR + 16].try_into().ok()?;
+            let ip: IpAddr = if b[VFLAG] & 1 != 0 {
+                Ipv4Addr::new(v6[12], v6[13], v6[14], v6[15]).into()
+            } else {
+                Ipv6Addr::from(v6).into()
+            };
+            let ip = match ip {
+                IpAddr::V4(a) if a.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+                IpAddr::V6(a) if a.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+                other => other,
+            };
+            Some(SocketAddr::new(ip, port))
+        })
+        .collect();
+    found.sort_by_key(|a| (!a.ip().is_loopback(), a.port()));
+    found.first().copied()
+}
+
 pub fn sysctl_u32(name: &str) -> Option<u32> {
     let name = CString::new(name).ok()?;
     let mut v = 0u32;
@@ -169,4 +220,15 @@ pub fn sysctl_u32(name: &str) -> Option<u32> {
 
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_a_listening_port() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        assert_eq!(listening(std::process::id() as i32), Some(l.local_addr().unwrap()));
+    }
 }

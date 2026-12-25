@@ -15,28 +15,38 @@ The menu bar icon shows `64 t/s` while a model writes, `read 36%` while it reads
 `stall 33s` when tokens stop. Its menu has the details, opens the full screen and can start the
 icon at login.
 
-It is read-only: it never contacts the servers, never changes them, and does not sit in the
-request path.
+It is read-only: it never changes the servers and does not sit in the request path. It reads their
+logs and, for llama.cpp only, asks the local server for `GET /slots`.
 
 ## Where the data comes from
 
 | Data | Source |
 | --- | --- |
-| Tokens/s, prefill, context, cache, stalls | the server's log, found through its stdout/stderr |
-| Weights, KV and buffers | the memory plan ds4 logs at startup |
+| Tokens/s, prefill, context, cache, stalls | ds4 and mlx_vlm: the server's log, found through its stdout/stderr. llama.cpp: `GET /slots` |
+| Weights, KV and buffers | ds4: the memory plan it logs at startup. llama.cpp: model file size and process memory |
 | Per-process GPU | IOKit, averaged over 8 seconds |
 | CPU, RAM, clocks, watts, temperatures | [macmon](https://github.com/vladkens/macmon), used as a library |
 | Model names | optional `~/MLX/models.conf` (or `AITOP_MODELS_CONF`), matched by port |
 
-Only numbers and states are read from the logs, never prompts or answers.
+Only numbers and states are kept, never prompts or answers.
 
-The server's output must be redirected to a file, otherwise there is no log to read and
-aitop shows only CPU, GPU and memory.
+The output of ds4-server and mlx_vlm.server must be redirected to a file, otherwise there is no log
+to read and aitop shows only CPU, GPU and memory. llama-server needs no log.
 
 ## Engines
 
 - **ds4-server (DwarfStar)**, with DeepSeek, Qwen and Mistral, and **mlx_vlm.server**: everything.
-- **llama-server, mlx_lm, Ollama, vLLM**: CPU, GPU and memory only.
+- **llama-server (llama.cpp)**: everything, with the limits below.
+- **mlx_lm, Ollama, vLLM**: CPU, GPU and memory only.
+
+### llama.cpp
+
+- `/slots` is on by default. With `--no-slots`, or an API key that is not on the command line
+  (`--api-key`), aitop shows only CPU, GPU and memory.
+- There is no history to read: requests and totals count from when aitop started.
+- `/slots` is a live reading, taken at each refresh. Very short requests can be missed or have no
+  speed (`-`), and a request followed at once by another can lose its last tokens.
+- aitop asks only while the server is working, so `--sleep-idle-seconds` still works.
 
 ## Reading some of the values
 

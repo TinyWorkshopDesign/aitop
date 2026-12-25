@@ -1,5 +1,5 @@
 use crate::logs::{Phase, Req};
-use crate::monitor::{EngineView, Level, Snapshot, duration, thousands};
+use crate::monitor::{EngineView, Kind, Level, Snapshot, duration, thousands};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -72,13 +72,15 @@ pub fn draw(f: &mut Frame, s: &Snapshot, paused: bool) {
     let engines_h: u16 = if s.engines.is_empty() { 3 } else { s.engines.len() as u16 * 8 };
     let alerts_h = s.alerts.len().clamp(1, 5) as u16;
     // When there is not enough room, the request history is the first to go.
-    let free = f.area().height.saturating_sub(2 + alerts_h + engines_h + 6);
+    let (mem_parts, legend) = memory_use(s, f.area().width.saturating_sub(2) as usize);
+    let memory_h = 5 + legend.len() as u16;
+    let free = f.area().height.saturating_sub(2 + alerts_h + engines_h + memory_h);
     let middle_h = if free >= 13 { 9 } else { free };
     let [head, alerts, engines, memory, middle, requests, foot] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(alerts_h),
         Constraint::Length(engines_h),
-        Constraint::Length(6),
+        Constraint::Length(memory_h),
         Constraint::Length(middle_h),
         Constraint::Min(0),
         Constraint::Length(1),
@@ -102,7 +104,7 @@ pub fn draw(f: &mut Frame, s: &Snapshot, paused: bool) {
         let rows = Layout::vertical(vec![Constraint::Length(8); s.engines.len()]).split(engines);
         s.engines.iter().zip(rows.iter()).for_each(|(e, r)| draw_engine(f, *r, e, s));
     }
-    draw_memory(f, memory, s);
+    draw_memory(f, memory, s, &mem_parts, legend);
     let [hw, procs] = Layout::horizontal([Constraint::Percentage(50); 2]).areas(middle);
     draw_hardware(f, hw, s);
     draw_procs(f, procs, s);
@@ -129,7 +131,9 @@ fn draw_alerts(f: &mut Frame, area: Rect, s: &Snapshot) {
 
 fn draw_engine(f: &mut Frame, area: Rect, e: &EngineView, s: &Snapshot) {
     let port = e.port.map(|p| format!(" · :{p}")).unwrap_or_default();
-    let title = format!("{} · {}{port}", e.name, e.kind.label());
+    let label = e.kind.label();
+    // Without an alias the name is already the engine's.
+    let title = if e.name == label { format!("{label}{port}") } else { format!("{} · {label}{port}", e.name) };
     let block = panel(&title);
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -139,7 +143,11 @@ fn draw_engine(f: &mut Frame, area: Rect, e: &EngineView, s: &Snapshot) {
 
     let mut lines = vec![Line::from(dim(e.model.clone()))];
     if !e.has_token_data {
-        lines.push(Line::from(dim("This engine provides no token data: see CPU, GPU and memory below.")));
+        lines.push(Line::from(dim(if e.kind == Kind::LlamaCpp {
+            "The server refuses GET /slots: --no-slots, or an API key not given with --api-key."
+        } else {
+            "This engine provides no token data: see CPU, GPU and memory below."
+        })));
         f.render_widget(Paragraph::new(lines), inner);
         return;
     }
@@ -169,7 +177,9 @@ fn draw_engine(f: &mut Frame, area: Rect, e: &EngineView, s: &Snapshot) {
     let t = &e.log.totals;
     let reuse = if t.prompt_tokens > 0 { t.cached_tokens as f64 / t.prompt_tokens as f64 * 100.0 } else { 0.0 };
     lines.push(Line::from(dim(format!(
-        "Since start: {} requests{}, {} tokens generated, cache {:.0}%",
+        "Since {} start: {} requests{}, {} tokens generated, cache {:.0}%",
+        // llama.cpp gives no history: only what aitop saw is counted.
+        if e.kind == Kind::LlamaCpp { "aitop" } else { "server" },
         t.requests,
         if t.cancelled > 0 { format!(" (+{} cancelled)", t.cancelled) } else { String::new() },
         thousands(t.generated_tokens),
@@ -222,46 +232,57 @@ fn status_line(e: &EngineView, active: Option<&Req>) -> Line<'static> {
     ])
 }
 
-fn draw_memory(f: &mut Frame, area: Rect, s: &Snapshot) {
-    let m = &s.system.memory;
-    let total = m.ram_total.max(1) as f64 / GIB;
-    let used = m.ram_usage as f64 / GIB;
-    let title = format!("Unified memory · {used:.0} of {total:.0} GiB");
-    let block = panel(&title);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-
-    let mut parts = vec![];
-    let mut legend: Vec<Span> = vec![];
-    let mut item = |label: String, gib: f64, color| {
-        parts.push((gib / total, color));
-        legend.push(Span::styled("■ ", Style::new().fg(color)));
-        legend.push(Span::raw(format!("{label} ")));
-        legend.push(dim(format!("{gib:.1}   ")));
-    };
+/// Segments of the memory bar, and their legend wrapped to `width`.
+fn memory_use(s: &Snapshot, width: usize) -> (Vec<(f64, Color)>, Vec<Line<'static>>) {
+    let total = s.system.memory.ram_total.max(1) as f64 / GIB;
+    let used = s.system.memory.ram_usage as f64 / GIB;
+    let mut items: Vec<(String, f64, Color)> = vec![];
+    let mut colors = MEM_COLORS.iter().copied().cycle();
+    let mut add = |label: String, gib: f64| items.push((label, gib, colors.next().unwrap_or(ACCENT)));
     let mut planned = 0.0;
-    let mut color = MEM_COLORS.iter().cycle();
     for e in &s.engines {
         // Without a plan in the log, only the measured process footprint is known.
         if e.log.mem_plan.is_empty() {
             let gib = e.footprint as f64 / GIB;
             planned += gib;
-            item(e.name.clone(), gib, *color.next().unwrap_or(&ACCENT));
+            add(e.name.clone(), gib);
         }
         for p in &e.log.mem_plan {
             let label = match p.label.as_str() {
                 "resident model" => "weights",
-                "buffers" => "buffers",
                 "KV" => "KV cache",
-                "expert cache" => "expert cache",
                 "prefill expert reserve" => "prefill reserve",
                 other => other,
             };
             planned += p.gib;
-            item(format!("{} {label}", e.name), p.gib, *color.next().unwrap_or(&ACCENT));
+            add(format!("{} {label}", e.name), p.gib);
         }
     }
-    item("rest of the system".into(), (used - planned).max(0.0), Color::Gray);
+    items.push(("rest of the system".into(), (used - planned).max(0.0), Color::Gray));
+
+    let (mut lines, mut line, mut len) = (vec![], vec![], 0);
+    for (label, gib, color) in &items {
+        let text = format!("{label} ");
+        let value = format!("{gib:.1}   ");
+        let w = 2 + text.chars().count() + value.len();
+        // The trailing spaces may overflow.
+        if len > 0 && len + w - 3 > width {
+            lines.push(Line::from(std::mem::take(&mut line)));
+            len = 0;
+        }
+        line.extend([Span::styled("■ ", Style::new().fg(*color)), Span::raw(text), dim(value)]);
+        len += w;
+    }
+    lines.push(Line::from(line));
+    (items.iter().map(|(_, gib, c)| (gib / total, *c)).collect(), lines)
+}
+
+fn draw_memory(f: &mut Frame, area: Rect, s: &Snapshot, parts: &[(f64, Color)], legend: Vec<Line<'static>>) {
+    let m = &s.system.memory;
+    let title = format!("Unified memory · {:.0} of {:.0} GiB", m.ram_usage as f64 / GIB, m.ram_total as f64 / GIB);
+    let block = panel(&title);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
 
     let gpu = match (s.system.gpu_mem_in_use, s.metal_limit) {
         (Some(u), Some(l)) => format!("GPU memory in use {:.1} of {:.1} GiB allowed by Metal", u as f64 / GIB, l as f64 / GIB),
@@ -274,9 +295,9 @@ fn draw_memory(f: &mut Frame, area: Rect, s: &Snapshot) {
         Some(2) => Span::styled("critical", Style::new().fg(BAD)),
         _ => dim("n/a"),
     };
-    let lines = vec![
-        Line::from(bar(inner.width as usize, &parts)),
-        Line::from(legend),
+    let mut lines = vec![Line::from(bar(inner.width as usize, parts))];
+    lines.extend(legend);
+    lines.extend([
         Line::from(gpu),
         Line::from(vec![
             Span::raw("Pressure "),
@@ -287,7 +308,7 @@ fn draw_memory(f: &mut Frame, area: Rect, s: &Snapshot) {
                 m.ram_compressed.unwrap_or(0) as f64 / GIB
             )),
         ]),
-    ];
+    ]);
     f.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -337,6 +358,11 @@ fn draw_procs(f: &mut Frame, area: Rect, s: &Snapshot) {
     f.render_widget(Table::new(rows, widths).header(header).block(panel("Who is using the GPU")), area);
 }
 
+/// A dash when the request was too short to measure.
+fn speed(tps: f64, decimals: usize) -> String {
+    if tps > 0.0 { format!("{tps:>6.decimals$}") } else { format!("{:>6}", "-") }
+}
+
 fn draw_requests(f: &mut Frame, area: Rect, s: &Snapshot) {
     let mut all: Vec<(&str, &Req)> =
         s.engines.iter().flat_map(|e| e.log.done.iter().map(move |r| (e.name.as_str(), r))).collect();
@@ -363,9 +389,9 @@ fn draw_requests(f: &mut Frame, area: Rect, s: &Snapshot) {
             name.to_string(),
             format!("{:>8}", thousands(r.prompt)),
             format!("{hit:>4.0}%"),
-            format!("{:>6.0}", r.prefill_tps),
+            speed(r.prefill_tps, 0),
             format!("{:>8}", thousands(r.generated)),
-            format!("{:>6.1}", r.decode_tps()),
+            speed(r.decode_tps(), 1),
             format!("{stall:>6}"),
             format!("{:>7}", duration(r.total_secs)),
             r.finish.clone().unwrap_or_default(),

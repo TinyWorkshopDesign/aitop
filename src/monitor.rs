@@ -1,6 +1,7 @@
 //! Finds the running AI engines and produces one snapshot per second.
 
-use crate::logs::{Format, LogState, Phase, Tail};
+use crate::llama::Slots;
+use crate::logs::{Format, LogState, MemPart, Phase, Tail};
 use crate::system;
 use macmon::{Metrics, Sampler};
 use serde::Serialize;
@@ -14,6 +15,8 @@ const DECODE_SILENCE: i64 = 10;
 const PREFILL_SILENCE: i64 = 45;
 /// Below this GPU percentage the model is considered idle.
 const GPU_WORKING: f64 = 5.0;
+/// The same for models running on the CPU.
+const CPU_WORKING: f64 = 50.0;
 /// macOS updates a process's GPU time only when a command buffer ends, which can take seconds:
 /// single samples would read 0% and then 250%.
 const GPU_WINDOW: Duration = Duration::from_secs(8);
@@ -81,6 +84,10 @@ struct Engine {
     port: Option<u16>,
     ctx_max: Option<u64>,
     tail: Option<Tail>,
+    slots: Option<Slots>,
+    api_key: Option<String>,
+    /// Weights read from a mapped file: they do not count in the process footprint.
+    mapped_gib: Option<f64>,
     tps_history: VecDeque<f64>,
 }
 
@@ -212,6 +219,13 @@ impl Monitor {
             alive.insert(pid, exe);
         }
         self.engines.retain(|e| alive.contains_key(&e.pid));
+        // The port may be set outside the arguments, or opened only after loading.
+        for e in self.engines.iter_mut().filter(|e| e.port.is_none()) {
+            e.port = system::listening(e.pid).map(|a| a.port());
+            if let Some(alias) = e.port.and_then(alias_for_port) {
+                e.name = alias;
+            }
+        }
         self.engines.sort_by_key(|e| e.port);
         self.seen = alive;
     }
@@ -224,15 +238,33 @@ impl Monitor {
         let args = system::argv(pid)?;
         let kind = Kind::detect(exe, &args)?;
         let port = arg(&args, &["--port"]).and_then(|p| p.parse().ok());
-        let model = arg(&args, &["-m", "--model"]).unwrap_or("").trim_end_matches('/');
-        let model = model.rsplit('/').next().unwrap_or("").trim_end_matches(".gguf").to_string();
+        let path = arg(&args, &["-m", "--model"]).unwrap_or("").trim_end_matches('/');
+        let llama = kind == Kind::LlamaCpp;
+        let mapped_gib = (llama && !args.iter().any(|a| a == "--no-mmap"))
+            .then(|| std::fs::metadata(path).ok().filter(|m| m.is_file()))
+            .flatten()
+            .map(|m| m.len() as f64 / GIB);
+        let api_key = arg(&args, &["--api-key"]).and_then(|k| k.split(',').next()).map(Into::into);
+        let model = path.rsplit('/').next().unwrap_or("").trim_end_matches(".gguf").to_string();
         let name = port.and_then(alias_for_port).unwrap_or_else(|| kind.label().to_string());
         let tail = kind.log_format().and_then(|f| {
             let path = system::fd_file(pid, 2).or_else(|| system::fd_file(pid, 1))?;
             Some(Tail::new(path, f, args.iter().any(|a| a == "--batched-session")))
         });
         let ctx_max = arg(&args, &["--ctx", "-c", "--ctx-size"]).and_then(|c| c.parse().ok());
-        Some(Engine { pid, kind, name, model, port, ctx_max, tail, tps_history: VecDeque::new() })
+        Some(Engine {
+            pid,
+            kind,
+            name,
+            model,
+            port,
+            ctx_max,
+            tail,
+            slots: llama.then(Slots::default),
+            api_key,
+            mapped_gib,
+            tps_history: VecDeque::new(),
+        })
     }
 
     /// Blocks for `ms` milliseconds and returns the usage measured in that interval.
@@ -260,8 +292,29 @@ impl Monitor {
         let mut engines = vec![];
         for e in &mut self.engines {
             // An unreadable log must not stop the monitor: CPU, GPU and memory remain.
-            let readable = e.tail.as_mut().is_some_and(|t| t.poll(now).is_ok());
-            let log = e.tail.as_ref().map(|t| t.state.clone()).unwrap_or_default();
+            let mut readable = e.tail.as_mut().is_some_and(|t| t.poll(now).is_ok());
+            let mut log = e.tail.as_ref().map(|t| t.state.clone()).unwrap_or_default();
+            let (gpu, cpu) = (gpu_pct(e.pid), cpu_pct(e.pid).unwrap_or(0.0));
+            let footprint = system::usage(e.pid).map_or(0, |u| u.footprint);
+            if let Some(slots) = &mut e.slots {
+                // Asking counts as activity and would keep a server with --sleep-idle-seconds awake,
+                // so an idle one is left alone.
+                if gpu >= 1.0 || cpu >= 5.0 || !slots.state.active.is_empty() {
+                    if let Some(addr) = system::listening(e.pid) {
+                        slots.poll(addr, e.api_key.as_deref(), now);
+                    }
+                }
+                readable = slots.available != Some(false);
+                // -c is shared among the slots: what counts is each one's own context.
+                e.ctx_max = slots.ctx_max.or(e.ctx_max);
+                log = slots.state.clone();
+                if let Some(gib) = e.mapped_gib {
+                    log.mem_plan = vec![
+                        MemPart { label: "resident model".into(), gib },
+                        MemPart { label: "KV + buffers".into(), gib: footprint as f64 / GIB },
+                    ];
+                }
+            }
             let silence = |r: &crate::logs::Req| now - r.last_ts;
             let decode_tps = log
                 .active
@@ -270,12 +323,11 @@ impl Monitor {
                 .map(|r| r.live_tps)
                 .sum();
             push(&mut e.tps_history, decode_tps);
-            let gpu = gpu_pct(e.pid);
             let silent_for = log
                 .current()
                 .filter(|r| silence(r) >= if r.phase == Phase::Decode { DECODE_SILENCE } else { PREFILL_SILENCE })
                 .map(silence);
-            let working = gpu >= GPU_WORKING;
+            let working = gpu >= GPU_WORKING || cpu >= CPU_WORKING;
             engines.push(EngineView {
                 pid: e.pid,
                 kind: e.kind,
@@ -284,9 +336,9 @@ impl Monitor {
                 port: e.port,
                 ctx_max: e.ctx_max,
                 has_token_data: readable,
-                cpu: cpu_pct(e.pid).unwrap_or(0.0),
+                cpu,
                 gpu,
-                footprint: system::usage(e.pid).map_or(0, |u| u.footprint),
+                footprint,
                 decode_tps,
                 stalled_for: silent_for.filter(|_| working),
                 abandoned: silent_for.is_some() && !working,

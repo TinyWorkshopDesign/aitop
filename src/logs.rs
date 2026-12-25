@@ -26,7 +26,7 @@ pub enum Phase {
 #[derive(Clone, Debug, Serialize)]
 pub struct Req {
     #[serde(skip)]
-    key: String,
+    pub key: String,
     pub start_ts: i64,
     pub last_ts: i64,
     pub phase: Phase,
@@ -52,7 +52,7 @@ pub struct Req {
 }
 
 impl Req {
-    fn new(key: &str, ts: i64, cached: u64, prompt: u64) -> Self {
+    pub fn new(key: &str, ts: i64, cached: u64, prompt: u64) -> Self {
         Req {
             key: key.into(),
             start_ts: ts,
@@ -85,7 +85,7 @@ impl Req {
         if secs > 0.0 { self.generated as f64 / secs } else { 0.0 }
     }
 
-    fn decode_progress(&mut self, ts: i64, generated: u64, secs: f64) {
+    pub fn decode_progress(&mut self, ts: i64, generated: u64, secs: f64) {
         let tokens = generated.saturating_sub(self.generated) as f64;
         let interval = secs - self.decode_secs;
         let usual = self.decode_tps();
@@ -232,7 +232,7 @@ impl LogState {
         self.active.iter().max_by_key(|r| r.last_ts)
     }
 
-    fn finish(&mut self, i: usize, ts: i64, reason: &str, total: f64) {
+    pub fn finish(&mut self, i: usize, ts: i64, reason: &str, total: f64) {
         let mut r = self.active.remove(i);
         r.phase = Phase::Done;
         r.last_ts = ts;
