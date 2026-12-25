@@ -177,11 +177,11 @@ fn draw_engine(f: &mut Frame, area: Rect, e: &EngineView, s: &Snapshot) {
     let t = &e.log.totals;
     let reuse = if t.prompt_tokens > 0 { t.cached_tokens as f64 / t.prompt_tokens as f64 * 100.0 } else { 0.0 };
     lines.push(Line::from(dim(format!(
-        "Since {} start: {} requests{}, {} tokens generated, cache {:.0}%",
+        "{}: {} requests{}, {} tokens out, cache {:.0}%",
         // llama.cpp gives no history: only what aitop saw is counted.
-        if e.kind == Kind::LlamaCpp { "aitop" } else { "server" },
+        if e.kind == Kind::LlamaCpp { "Seen live" } else { "Since start" },
         t.requests,
-        if t.cancelled > 0 { format!(" (+{} cancelled)", t.cancelled) } else { String::new() },
+        if t.cancelled > 0 { format!(", {} cancelled", t.cancelled) } else { String::new() },
         thousands(t.generated_tokens),
         reuse
     ))));
