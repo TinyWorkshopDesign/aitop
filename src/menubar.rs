@@ -284,7 +284,7 @@ impl Bar {
         menu.addItem(&terminal_menu(mtm, &target));
         menu.addItem(&login);
         menu.addItem(&NSMenuItem::separatorItem(mtm));
-        menu.addItem(&menu_item(mtm, "Quit", Some(sel!(terminate:)), "q"));
+        menu.addItem(&menu_item(mtm, "Quit aitop", Some(sel!(terminate:)), "q"));
         item.setMenu(Some(&menu));
         Bar { item, menu, info: vec![], target }
     }
@@ -372,7 +372,7 @@ pub fn launch() -> Res<()> {
     if start_with_launchd().is_err() {
         start_detached()?;
     }
-    println!("aitop is in the menu bar. To stop it, choose Quit from its menu.");
+    println!("aitop is in the menu bar. To stop it, choose Quit aitop from its menu.");
     Ok(())
 }
 
@@ -399,7 +399,7 @@ pub fn run() -> Res<()> {
     crate::sample_in_background(INTERVAL_MS, |r| {
         match r {
             Ok(s) => show(title(&s), lines(&s)),
-            Err(e) => show("!".into(), vec![format!("Sampling stopped: {e}")]),
+            Err(e) => show("error".into(), vec![format!("Sampling stopped: {e}")]),
         }
         true
     });

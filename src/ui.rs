@@ -11,8 +11,6 @@ use std::collections::VecDeque;
 const GIB: f64 = 1_073_741_824.0;
 /// Borders and empty bars only: text uses `theme::secondary`.
 const DIM: Color = Color::DarkGray;
-const WARN: Color = Color::Yellow;
-const BAD: Color = Color::Red;
 
 fn panel(title: &str) -> Block<'_> {
     Block::bordered()
@@ -24,9 +22,9 @@ fn panel(title: &str) -> Block<'_> {
 
 fn heat(pct: f64) -> Color {
     match pct {
-        p if p >= 90.0 => BAD,
-        p if p >= 70.0 => WARN,
-        _ => theme::current().tint,
+        p if p >= 90.0 => theme::bad(),
+        p if p >= 70.0 => theme::warn(),
+        _ => theme::colors().tint,
     }
 }
 
@@ -75,7 +73,11 @@ pub fn draw(f: &mut Frame, s: &Snapshot, paused: bool) {
     let (mem_parts, legend) = memory_use(s, f.area().width.saturating_sub(2) as usize);
     let memory_h = 5 + legend.len() as u16;
     let free = f.area().height.saturating_sub(2 + alerts_h + engines_h + memory_h);
-    let middle_h = if free >= 13 { 9 } else { free };
+    let middle_h = match free {
+        14.. => 10,
+        13 => 9,
+        _ => free,
+    };
     let [head, alerts, engines, memory, middle, requests, foot] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(alerts_h),
@@ -88,11 +90,11 @@ pub fn draw(f: &mut Frame, s: &Snapshot, paused: bool) {
     .areas(f.area());
 
     let mut title = vec![
-        Span::styled(" aitop ", Style::new().fg(theme::current().tint).reversed().bold()),
+        Span::styled(" aitop ", Style::new().fg(theme::colors().tint).reversed().bold()),
         dim(format!("  {} · {}-core GPU · {}", s.chip, s.gpu_cores, clock(s.ts))),
     ];
     if paused {
-        title.push(Span::styled("  PAUSED", Style::new().fg(WARN).bold()));
+        title.push(Span::styled("  PAUSED", Style::new().fg(theme::warn()).bold()));
     }
     f.render_widget(Line::from(title), head);
     draw_alerts(f, alerts, s);
@@ -118,12 +120,17 @@ fn draw_alerts(f: &mut Frame, area: Rect, s: &Snapshot) {
     } else {
         let mut sorted: Vec<_> = s.alerts.iter().collect();
         sorted.sort_by_key(|a| a.level != Level::Bad);
+        let room = area.height as usize;
+        let shown = if sorted.len() > room { room.saturating_sub(1) } else { sorted.len() };
+        let more = sorted.len() - shown;
         sorted
             .iter()
+            .take(shown)
             .map(|a| {
-                let (icon, color) = if a.level == Level::Bad { ("✖", BAD) } else { ("▲", WARN) };
+                let (icon, color) = if a.level == Level::Bad { ("✖", theme::bad()) } else { ("▲", theme::warn()) };
                 Line::from(Span::styled(format!(" {icon} {}", a.text), Style::new().fg(color)))
             })
+            .chain((more > 0).then(|| Line::from(dim(format!("   +{more} more")))))
             .collect()
     };
     f.render_widget(Paragraph::new(lines), area);
@@ -169,7 +176,7 @@ fn draw_engine(f: &mut Frame, area: Rect, e: &EngineView, s: &Snapshot) {
 
         let hit = if r.prompt > 0 { r.cached as f64 / r.prompt as f64 } else { 0.0 };
         let mut l = vec![Span::raw("KV cache  ")];
-        l.extend(bar(20, &[(hit, theme::current().tint)]));
+        l.extend(bar(20, &[(hit, theme::colors().tint)]));
         l.push(Span::raw(format!(" {:>3.0}%  ", hit * 100.0)));
         l.push(dim(format!("{} not cached", thousands(r.to_process()))));
         lines.push(Line::from(l));
@@ -194,8 +201,8 @@ fn draw_engine(f: &mut Frame, area: Rect, e: &EngineView, s: &Snapshot) {
 
     let [label, chart] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(right);
     let peak = e.tps_history.iter().copied().fold(0.0, f64::max);
-    f.render_widget(Line::from(dim(format!("generated tokens/s, peak {peak:.0}"))), label);
-    spark(f, chart, &e.tps_history, None, theme::current().tint);
+    f.render_widget(Line::from(dim(format!("generated tokens/s, peak {peak:.0}"))).right_aligned(), label);
+    spark(f, chart, &e.tps_history, None, theme::colors().tint);
 }
 
 fn status_line(e: &EngineView, active: Option<&Req>) -> Line<'static> {
@@ -211,12 +218,12 @@ fn status_line(e: &EngineView, active: Option<&Req>) -> Line<'static> {
         n => format!("  (+{} open)", n - 1),
     };
     if let Some(secs) = e.stalled_for {
-        return Line::from(Span::styled(format!("NO TOKENS for {secs}s, request still open{queue}"), Style::new().fg(BAD).bold()));
+        return Line::from(Span::styled(format!("NO TOKENS for {secs}s, request still open{queue}"), Style::new().fg(theme::bad()).bold()));
     }
     if r.phase == Phase::Prefill {
         let frac = r.prefill_done as f64 / r.to_process().max(1) as f64;
-        let mut l = vec![Span::styled("Reading   ", Style::new().fg(theme::current().tint).bold())];
-        l.extend(bar(20, &[(frac, theme::current().tint)]));
+        let mut l = vec![Span::styled("Reading   ", Style::new().fg(theme::colors().tint).bold())];
+        l.extend(bar(20, &[(frac, theme::colors().tint)]));
         l.push(Span::raw(format!(" {:>3.0}%  {:.0} t/s", frac * 100.0, r.prefill_tps)));
         if r.prefill_tps > 0.0 {
             let left = r.to_process().saturating_sub(r.prefill_done) as f64 / r.prefill_tps;
@@ -226,7 +233,7 @@ fn status_line(e: &EngineView, active: Option<&Req>) -> Line<'static> {
     }
     let what = if r.thinking { "Thinking  " } else { "Writing   " };
     Line::from(vec![
-        Span::styled(what, Style::new().fg(theme::current().tint).bold()),
+        Span::styled(what, Style::new().fg(theme::colors().tint).bold()),
         Span::styled(format!("{:.1} tokens/s", e.decode_tps), Style::new().bold()),
         dim(format!("   {} generated, average {:.1}{queue}", thousands(r.generated), r.decode_tps())),
     ])
@@ -237,7 +244,7 @@ fn memory_use(s: &Snapshot, width: usize) -> (Vec<(f64, Color)>, Vec<Line<'stati
     let total = s.system.memory.ram_total.max(1) as f64 / GIB;
     let used = s.system.memory.ram_usage as f64 / GIB;
     let mut items: Vec<(String, f64, Color)> = vec![];
-    let mut colors = theme::current().memory.iter().copied().cycle();
+    let mut colors = theme::colors().memory.iter().copied().cycle();
     let mut add = |label: String, gib: f64| items.push((label, gib, colors.next().unwrap_or_default()));
     let mut planned = 0.0;
     for e in &s.engines {
@@ -258,7 +265,7 @@ fn memory_use(s: &Snapshot, width: usize) -> (Vec<(f64, Color)>, Vec<Line<'stati
             add(format!("{} {label}", e.name), p.gib);
         }
     }
-    items.push(("rest of the system".into(), (used - planned).max(0.0), theme::current().memory_rest));
+    items.push(("rest of the system".into(), (used - planned).max(0.0), theme::colors().memory_rest));
 
     let (mut lines, mut line, mut len) = (vec![], vec![], 0);
     for (label, gib, color) in &items {
@@ -291,8 +298,8 @@ fn draw_memory(f: &mut Frame, area: Rect, s: &Snapshot, parts: &[(f64, Color)], 
     };
     let pressure = match m.pressure_level {
         Some(0) => Span::raw("normal"),
-        Some(1) => Span::styled("high", Style::new().fg(WARN)),
-        Some(2) => Span::styled("critical", Style::new().fg(BAD)),
+        Some(1) => Span::styled("high", Style::new().fg(theme::warn())),
+        Some(2) => Span::styled("critical", Style::new().fg(theme::bad())),
         _ => dim("n/a"),
     };
     let mut lines = vec![Line::from(bar(inner.width as usize, parts))];
@@ -322,7 +329,7 @@ fn draw_hardware(f: &mut Frame, area: Rect, s: &Snapshot) {
         let p = f64::from(ratio) * 100.0;
         let mut l = vec![Span::raw(format!("{name:<6}"))];
         // A busy chip is normal here, not a warning.
-        l.extend(bar(w, &[(p / 100.0, theme::current().tint)]));
+        l.extend(bar(w, &[(p / 100.0, theme::colors().tint)]));
         l.push(Span::raw(format!(" {p:>3.0}%  {mhz:>4} MHz")));
         l.push(Span::raw(watt.map(|w| format!(" {w:>5.1} W")).unwrap_or_default()));
         l.push(Span::raw(temp.map(|t| format!(" {t:>3.0}°C")).unwrap_or_default()));
@@ -340,7 +347,11 @@ fn draw_hardware(f: &mut Frame, area: Rect, s: &Snapshot) {
     let n = lines.len() as u16;
     let [text, chart] = Layout::vertical([Constraint::Length(n), Constraint::Min(0)]).areas(inner);
     f.render_widget(Paragraph::new(lines), text);
-    spark(f, chart, &s.gpu_history, Some(100.0), theme::current().tint);
+    // With a single row left, the chart alone is more useful than its label.
+    let label_h = u16::from(chart.height > 1);
+    let [label, chart] = Layout::vertical([Constraint::Length(label_h), Constraint::Min(0)]).areas(chart);
+    f.render_widget(Line::from(dim("GPU use, 0 to 100%")).right_aligned(), label);
+    spark(f, chart, &s.gpu_history, Some(100.0), theme::colors().tint);
 }
 
 fn draw_procs(f: &mut Frame, area: Rect, s: &Snapshot) {
@@ -372,21 +383,25 @@ fn draw_requests(f: &mut Frame, area: Rect, s: &Snapshot) {
     let cols: &[usize] = match area.width {
         98.. => &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
         74.. => &[0, 2, 3, 5, 6, 7, 8, 9],
+        58.. => &[0, 2, 5, 6, 7, 9],
         _ => &[0, 2, 5, 6, 7],
     };
     let pick = |cells: [String; 10]| Row::new(cols.iter().map(|&c| cells[c].clone()).collect::<Vec<_>>());
     let rows = all.iter().take(area.height as usize).map(|(name, r)| {
         let hit = if r.prompt > 0 { r.cached as f64 / r.prompt as f64 * 100.0 } else { 0.0 };
         let stall = if r.stall_secs > 0.0 { duration(r.stall_secs) } else { "-".into() };
-        let color = if r.finish.as_deref() == Some("error") {
-            BAD
+        let failed = r.finish.as_deref() == Some("error");
+        // Without the result column the color alone would tell an error.
+        let start = if failed && !cols.contains(&9) { format!("✖ {}", &clock(r.start_ts)[..5]) } else { clock(r.start_ts) };
+        let color = if failed {
+            theme::bad()
         } else if r.stall_secs > 0.0 {
-            WARN
+            theme::warn()
         } else {
             Color::Reset
         };
         pick([
-            clock(r.start_ts),
+            start,
             name.to_string(),
             format!("{:>8}", thousands(r.prompt)),
             format!("{hit:>4.0}%"),
@@ -406,4 +421,71 @@ fn draw_requests(f: &mut Frame, area: Rect, s: &Snapshot) {
     )
     .style(Style::new().fg(theme::secondary()));
     f.render_widget(Table::new(rows, widths).header(header).column_spacing(2).block(panel("Latest requests")), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::logs::LogState;
+    use crate::monitor::Alert;
+
+    fn screen(width: u16, alerts: usize) -> String {
+        let mut failed = Req::new("1", 0, 0, 1000);
+        failed.finish = Some("error".into());
+        let mut log = LogState::default();
+        log.done.push_back(failed);
+        let engine = EngineView {
+            pid: 1,
+            kind: Kind::Ds4,
+            name: "nano".into(),
+            model: "model".into(),
+            port: None,
+            ctx_max: None,
+            has_token_data: true,
+            cpu: 0.0,
+            gpu: 0.0,
+            footprint: 0,
+            decode_tps: 0.0,
+            stalled_for: None,
+            abandoned: false,
+            log,
+            tps_history: VecDeque::new(),
+        };
+        let snapshot = Snapshot {
+            ts: 0,
+            chip: "M".into(),
+            gpu_cores: 1,
+            alerts: (0..alerts).map(|n| Alert { level: Level::Warn, text: format!("alert {n}") }).collect(),
+            engines: vec![engine],
+            procs: vec![],
+            metal_limit: None,
+            system: Default::default(),
+            gpu_history: VecDeque::new(),
+        };
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 44)).unwrap();
+        t.draw(|f| draw(f, &snapshot, false)).unwrap();
+        t.backend().to_string()
+    }
+
+    #[test]
+    fn errors_do_not_depend_on_color() {
+        for width in [58, 74, 98, 130] {
+            assert!(screen(width, 0).contains("error"), "{width}");
+        }
+        assert!(screen(57, 0).contains("✖ "));
+        assert!(!screen(58, 0).contains("✖ "));
+    }
+
+    #[test]
+    fn hidden_alerts_are_counted() {
+        assert!(!screen(120, 5).contains("more") && screen(120, 5).contains("alert 4"));
+        let s = screen(120, 7);
+        assert!(s.contains("alert 3") && !s.contains("alert 4") && s.contains("+3 more"));
+    }
+
+    #[test]
+    fn charts_are_labeled() {
+        assert!(screen(120, 0).contains("GPU use, 0 to 100%│"));
+        assert!(screen(120, 0).contains("peak 0│"));
+    }
 }

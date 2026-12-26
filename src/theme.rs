@@ -9,17 +9,21 @@ use std::time::{Duration, Instant};
 
 pub struct Theme {
     pub name: &'static str,
+    dark: Shades,
+    light: Shades,
+}
+
+pub struct Shades {
     /// Bars, charts and states when all is well.
     pub tint: Color,
-    /// Segments of the memory bar.
+    /// Segments of the memory bar: neighbors differ in lightness, not only in hue.
     pub memory: [Color; 5],
     pub memory_rest: Color,
 }
 
-const fn theme(name: &'static str, tint: Color, memory: [u8; 5], rest: u8) -> Theme {
+const fn shades(tint: Color, memory: [u8; 5], rest: u8) -> Shades {
     let [a, b, c, d, e] = memory;
-    Theme {
-        name,
+    Shades {
         tint,
         memory: [Color::Indexed(a), Color::Indexed(b), Color::Indexed(c), Color::Indexed(d), Color::Indexed(e)],
         memory_rest: Color::Indexed(rest),
@@ -28,10 +32,26 @@ const fn theme(name: &'static str, tint: Color, memory: [u8; 5], rest: u8) -> Th
 
 /// Fixed shades: the terminal's own blue is often too dark to read. The first theme is the default.
 pub const THEMES: [Theme; 4] = [
-    theme("steel", Color::Indexed(67), [110, 31, 67, 24, 153], 242),
-    theme("green", Color::Indexed(71), [114, 29, 71, 22, 157], 242),
-    theme("amber", Color::Indexed(172), [179, 130, 172, 94, 223], 242),
-    theme("mono", Color::Reset, [252, 243, 248, 240, 255], 237),
+    Theme {
+        name: "steel",
+        dark: shades(Color::Indexed(67), [153, 67, 110, 32, 74], 243),
+        light: shades(Color::Indexed(24), [24, 67, 25, 32, 18], 246),
+    },
+    Theme {
+        name: "green",
+        dark: shades(Color::Indexed(71), [157, 71, 114, 65, 72], 243),
+        light: shades(Color::Indexed(28), [22, 65, 23, 28, 35], 246),
+    },
+    Theme {
+        name: "amber",
+        dark: shades(Color::Indexed(172), [223, 172, 215, 130, 208], 243),
+        light: shades(Color::Indexed(94), [94, 166, 58, 137, 52], 246),
+    },
+    Theme {
+        name: "mono",
+        dark: shades(Color::Reset, [255, 245, 250, 243, 248], 240),
+        light: shades(Color::Reset, [236, 244, 240, 245, 241], 248),
+    },
 ];
 
 static CURRENT: AtomicUsize = AtomicUsize::new(0);
@@ -41,9 +61,26 @@ pub fn current() -> &'static Theme {
     &THEMES[CURRENT.load(Ordering::Relaxed) % THEMES.len()]
 }
 
+fn light() -> bool {
+    LIGHT.load(Ordering::Relaxed)
+}
+
+pub fn colors() -> &'static Shades {
+    if light() { &current().light } else { &current().dark }
+}
+
 /// Text of lesser importance: at least 4.5:1 against the usual dark and light backgrounds.
 pub fn secondary() -> Color {
-    Color::Indexed(if LIGHT.load(Ordering::Relaxed) { 242 } else { 246 })
+    Color::Indexed(if light() { 242 } else { 246 })
+}
+
+/// The terminal's yellow and red are made for dark backgrounds.
+pub fn warn() -> Color {
+    if light() { Color::Indexed(130) } else { Color::Yellow }
+}
+
+pub fn bad() -> Color {
+    if light() { Color::Indexed(160) } else { Color::Red }
 }
 
 /// Asks the terminal for its background color. To be called in raw mode, before reading any key.
@@ -136,7 +173,9 @@ mod tests {
         assert!(select(THEMES[0].name));
         for (i, t) in THEMES.iter().enumerate() {
             assert!(THEMES[i + 1..].iter().all(|o| o.name != t.name));
-            assert!(!t.memory.contains(&t.memory_rest));
+            for s in [&t.dark, &t.light] {
+                assert!(!s.memory.contains(&s.memory_rest));
+            }
         }
     }
 }
