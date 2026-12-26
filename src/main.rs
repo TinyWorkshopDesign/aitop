@@ -129,6 +129,7 @@ fn live(interval: u32) -> Res<()> {
     sample_in_background(interval, move |r| tx.send(r).is_ok());
 
     let mut term = ratatui::try_init()?;
+    theme::detect_background();
     let result = run(&mut term, &rx);
     ratatui::restore();
     result

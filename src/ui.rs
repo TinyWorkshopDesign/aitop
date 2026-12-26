@@ -9,6 +9,7 @@ use ratatui::widgets::{Block, BorderType, Paragraph, Row, Sparkline, Table};
 use std::collections::VecDeque;
 
 const GIB: f64 = 1_073_741_824.0;
+/// Borders and empty bars only: text uses `theme::secondary`.
 const DIM: Color = Color::DarkGray;
 const WARN: Color = Color::Yellow;
 const BAD: Color = Color::Red;
@@ -17,7 +18,8 @@ fn panel(title: &str) -> Block<'_> {
     Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(DIM))
-        .title(Span::styled(format!(" {title} "), Style::new().add_modifier(Modifier::BOLD)))
+        // Without a color of its own the title takes the border's.
+        .title(Span::styled(format!(" {title} "), Style::new().fg(Color::Reset).add_modifier(Modifier::BOLD)))
 }
 
 fn heat(pct: f64) -> Color {
@@ -44,7 +46,7 @@ fn bar(width: usize, parts: &[(f64, Color)]) -> Vec<Span<'static>> {
 }
 
 fn dim(s: impl Into<String>) -> Span<'static> {
-    Span::styled(s.into(), Style::new().fg(DIM))
+    Span::styled(s.into(), Style::new().fg(theme::secondary()))
 }
 
 fn clock(ts: i64) -> String {
@@ -353,7 +355,7 @@ fn draw_procs(f: &mut Frame, area: Rect, s: &Snapshot) {
         .style(style)
     });
     let widths = [Constraint::Min(16), Constraint::Length(6), Constraint::Length(6), Constraint::Length(10)];
-    let header = Row::new(["process", "   GPU", "   CPU", " RAM priv."]).style(Style::new().fg(DIM));
+    let header = Row::new(["process", "   GPU", "   CPU", " RAM priv."]).style(Style::new().fg(theme::secondary()));
     f.render_widget(Table::new(rows, widths).header(header).block(panel("Who is using the GPU")), area);
 }
 
@@ -402,6 +404,6 @@ fn draw_requests(f: &mut Frame, area: Rect, s: &Snapshot) {
         ["start", "model", "  prompt", "cache", "read/s", "  output", " gen/s", " stall", "   time", "result"]
             .map(Into::into),
     )
-    .style(Style::new().fg(DIM));
+    .style(Style::new().fg(theme::secondary()));
     f.render_widget(Table::new(rows, widths).header(header).column_spacing(2).block(panel("Latest requests")), area);
 }

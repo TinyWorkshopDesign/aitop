@@ -78,16 +78,20 @@ fn engine_lines(e: &EngineView) -> Vec<String> {
     out
 }
 
+/// Problems first, the worst on top.
 fn lines(s: &Snapshot) -> Vec<String> {
-    let mut out: Vec<String> = s.engines.iter().flat_map(engine_lines).collect();
-    if out.is_empty() {
+    let mut alerts: Vec<_> = s.alerts.iter().collect();
+    alerts.sort_by_key(|a| a.level != Level::Bad);
+    let mut out: Vec<String> =
+        alerts.iter().map(|a| format!("{} {}", if a.level == Level::Bad { "✖" } else { "▲" }, a.text)).collect();
+    out.extend(s.engines.iter().flat_map(engine_lines));
+    if s.engines.is_empty() {
         out.push("No model running".into());
     }
     let y = &s.system;
     let temp = y.temp.gpu_temp_avg.map(|t| format!(", {t:.0}°C")).unwrap_or_default();
     out.push(format!("GPU {:.0}%, {:.0} W{temp}", f64::from(y.gpu_active_ratio) * 100.0, y.gpu_power));
     out.push(format!("Memory {:.0} of {:.0} GiB", y.memory.ram_usage as f64 / GIB, y.memory.ram_total as f64 / GIB));
-    out.extend(s.alerts.iter().map(|a| format!("{} {}", if a.level == Level::Bad { "✖" } else { "▲" }, a.text)));
     out
 }
 
@@ -218,7 +222,7 @@ struct Bar {
     menu: Retained<NSMenu>,
     info: Vec<Retained<NSMenuItem>>,
     /// The menu keeps only a weak reference to its target.
-    _target: Retained<Target>,
+    target: Retained<Target>,
 }
 
 fn menu_item(mtm: MainThreadMarker, title: &str, action: Option<objc2::runtime::Sel>, key: &str) -> Retained<NSMenuItem> {
@@ -232,7 +236,7 @@ fn menu_item(mtm: MainThreadMarker, title: &str, action: Option<objc2::runtime::
     }
 }
 
-/// "Open With": the system default and the known terminals that are installed.
+/// "Terminal App": the system default and the known terminals that are installed.
 fn terminal_menu(mtm: MainThreadMarker, target: &Target) -> Retained<NSMenuItem> {
     let chosen = chosen_terminal();
     let menu = NSMenu::new(mtm);
@@ -247,7 +251,7 @@ fn terminal_menu(mtm: MainThreadMarker, target: &Target) -> Retained<NSMenuItem>
     for (n, (name, id, _)) in TERMINALS.iter().enumerate().filter(|(_, t)| installed(t.1)) {
         add(name, n as isize, chosen.as_deref() == Some(id));
     }
-    let item = menu_item(mtm, "Open With", None, "");
+    let item = menu_item(mtm, "Terminal App", None, "");
     item.setSubmenu(Some(&menu));
     item
 }
@@ -276,11 +280,13 @@ impl Bar {
             unsafe { i.setTarget(Some(&target)) };
         }
         menu.addItem(&open);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&terminal_menu(mtm, &target));
         menu.addItem(&login);
+        menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&menu_item(mtm, "Quit", Some(sel!(terminate:)), "q"));
         item.setMenu(Some(&menu));
-        Bar { item, menu, info: vec![], _target: target }
+        Bar { item, menu, info: vec![], target }
     }
 
     fn update(&mut self, mtm: MainThreadMarker, title: &str, lines: &[String]) {
@@ -297,7 +303,9 @@ impl Bar {
             match self.info.get(n) {
                 Some(i) => i.setTitle(&NSString::from_str(line)),
                 None => {
-                    let i = menu_item(mtm, line, None, "");
+                    // Without an action macOS draws the text too faint to read; the details are one click away.
+                    let i = menu_item(mtm, line, Some(sel!(openAitop:)), "");
+                    unsafe { i.setTarget(Some(&self.target)) };
                     self.menu.insertItem_atIndex(&i, n as isize);
                     self.info.push(i);
                 }
