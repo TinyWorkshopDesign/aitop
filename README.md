@@ -91,4 +91,4 @@ my-model|ds4|8101|
 
 ## License
 
-[MIT](LICENSE)
+[MITNC-1.0](LICENSE)
